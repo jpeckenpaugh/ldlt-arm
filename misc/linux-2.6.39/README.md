@@ -129,7 +129,7 @@ machine map.
 `rbrix` has a new `--atags` mode (`--cmdline` optional):
 
 ```sh
-./rust/rbrix/target/release/rbrix --boot --atags \
+./target/release/rbrix --boot --atags \
     --root build/linux-2.6.39 \
     --image build/linux-2.6.39/Image-2.6.39.4 \
     --initramfs build/linux-2.6.39/initramfs-2.6.39.4.cpio.gz \
@@ -179,7 +179,7 @@ Linux version 2.6.39.4 (gcc version 6.3.0 ...)
 
 ## wasm ABI
 
-`rust/arm-linux-wasm` gained the minimal pre-DT path (no web changes):
+`crates/ldlt-arm-linux-wasm` gained the minimal pre-DT path (no web changes):
 
 ```text
 linux_load_atags(kind, len)   kind 1=image 2=initramfs; kind 0 rejected

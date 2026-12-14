@@ -92,7 +92,7 @@ clocksource still registers and timer IRQs work.
 
 6.19 still calls `v7_invalidate_l1()` unconditionally from `__v7_setup`. It
 uses the set/way cache maintenance form `DCISW` (`MCR p15,0,Rt,c7,c6,2`),
-which `ldlt-arm-core` 0.1.2 does not decode. There is no cache to invalidate
+which `ldlt-arm-core` 0.1.3 does not decode. There is no cache to invalidate
 in the emulator, so `build-in-container.sh` patches the extracted kernel
 source (conditionally, only if the symbol exists) to make that function an
 immediate `ret lr`.
