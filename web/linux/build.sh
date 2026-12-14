@@ -30,6 +30,12 @@ if command -v rustup >/dev/null 2>&1; then
     fi
 fi
 
+# Cargo discovers .cargo/config.toml from the current working directory, not
+# from --manifest-path. The repo root config sets the 8 MiB wasm stack that
+# lterm's resize path needs; building from elsewhere silently gets the default
+# 1 MiB stack and crashes at boot. Run from the repo root to pick it up.
+cd "$REPO_ROOT"
+
 echo "==> cargo build (ldlt-arm-linux-wasm, wasm32-unknown-unknown, release)"
 cargo build \
     --manifest-path "$REPO_ROOT/Cargo.toml" \
