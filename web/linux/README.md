@@ -55,6 +55,7 @@ python3 -m http.server 8000 --directory web
 | `initramfs-*.cpio.gz` | BusyBox 1.38.0 initramfs (gzip; 3.19 rejects LZO) |
 | `vexpress-brix-*.dtb` | Compiled board DTBs |
 | `share.bin` | Optional packed mutable 9P `/mnt/share` tree (see below); not committed |
+| `binaries/` | Optional staged Debian static ARM binaries + `manifest.json`; not committed |
 | `linux-machine.wasm` | Built by `build.sh`; not committed |
 
 `linux.js` keeps an `ASSET_VERSION` cache-buster; bump it together with the
@@ -80,6 +81,30 @@ To use a local share, pack a host directory into the archive (see
 server then serves it and `linux.js` loads it automatically. Repack it
 whenever the guest share changes. Keep it out of git (it is ignored); the
 Pages deploy carries only the committed kernel assets.
+
+### Staged static binaries (optional)
+
+`web/linux/binaries/` holds ten Debian 12 (bookworm) armel static executables
+plus a `manifest.json` for the **Staged binaries** selector. Generate it from
+Debian main with:
+
+```sh
+python3 scripts/stage-armel-binaries.py
+# or: python3 scripts/stage-armel-binaries.py --refresh
+```
+
+The script resolves each package from `binary-armel/Packages.xz`, verifies the
+`.deb` SHA256, extracts the executable with `ar` + Python's `tarfile`, checks
+that it is a 32-bit little-endian ARM EABI static ELF without `PT_INTERP`, and
+rejects anything over the 24 MiB `share_add_file` cap. It installs the binaries
+with mode 0755 and rewrites the manifest.
+
+The binaries and manifest are **not committed** (they are gitignored); the
+deployed demo simply hides the staged bar when `./binaries/manifest.json` is
+missing. With a local run, choose a binary and click **Inject**; the page
+fetches the file and calls `share_add_file` for `bin/<name>`, the same byte path
+as **📁 Upload**. The status line shows the injected path, size, and a suggested
+test command such as `/mnt/share/bin/bash --version`.
 
 ## Kernel/DTB/initramfs provenance
 

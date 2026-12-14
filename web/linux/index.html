@@ -86,6 +86,33 @@
       label.control select:hover { border-color: #2b3b4b; }
       label.control.fit { gap: 4px; cursor: pointer; }
       label.control.fit input { accent-color: var(--accent); }
+      #staged-bar {
+        width: min(100%, 1040px);
+        display: flex;
+        align-items: center;
+        gap: 8px;
+        flex-wrap: wrap;
+        padding: 7px 10px;
+        background: var(--panel);
+        border: 1px solid var(--line);
+        border-radius: 8px;
+        color: var(--dim);
+        font-size: 12px;
+      }
+      #staged-bar[hidden] { display: none; }
+      #staged-bar select {
+        font: inherit;
+        font-size: 12px;
+        color: var(--text);
+        background: #0e151d;
+        border: 1px solid var(--line);
+        border-radius: 6px;
+        padding: 5px 8px;
+        cursor: pointer;
+        max-width: min(100%, 420px);
+      }
+      #staged-bar select:hover { border-color: #2b3b4b; }
+      #staged-info { color: var(--dim); }
       #stage {
         position: relative;
         width: min(100%, 1040px);
@@ -252,6 +279,14 @@
       <button id="reload" type="button">Reboot</button>
     </header>
 
+    <div id="staged-bar" hidden>
+      <label class="control" for="staged-select">Staged binaries
+        <select id="staged-select" aria-label="Staged static ARM binary"></select>
+      </label>
+      <button id="staged-inject" type="button" title="Write the selected binary to /mnt/share/bin on the running guest">Inject</button>
+      <span id="staged-info" role="status"></span>
+    </div>
+
     <div id="stage">
       <canvas id="screen" tabindex="0" aria-label="Linux serial console"></canvas>
       <div id="hint">click the terminal, then type · drop files anywhere to upload</div>
@@ -294,6 +329,6 @@
       <span id="perf"></span>
     </footer>
 
-    <script type="module" src="./linux.js?v=20261214a"></script>
+    <script type="module" src="./linux.js?v=20261214b"></script>
   </body>
 </html>
