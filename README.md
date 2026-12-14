@@ -93,32 +93,58 @@ make check        # fmt-check + clippy + test
 
 ## Packaging
 
-Verify what would be published for each crate, without publishing:
+Verify what would be published for each crate, without publishing. The full
+`cargo package` check resolves registry dependencies, so it has a pre-publish and
+a post-publish form.
+
+### Pre-publish (current state)
+
+`ldlt-arm-linux-wasm` and `rbrix` depend on `ldlt-arm-linux 0.1.0`, which is not
+on crates.io yet. Full packaging of those two crates fails with
+`no matching package named ldlt-arm-linux`. The pre-publish target fully verifies
+the four resolvable crates and uses `--list` for the two dependents:
 
 ```sh
-make package-list
+make package-pre-publish
+```
+
+Or directly:
+
+```sh
+cargo package -p ldlt-arm-core
+cargo package -p ldlt-arm-devs
+cargo package -p ldlt-arm9p
+cargo package -p ldlt-arm-linux
+cargo package -p ldlt-arm-linux-wasm --list
+cargo package -p rbrix --list
+```
+
+`make package-list` runs the `--list` form for all six crates.
+
+### Post-publish
+
+After `ldlt-arm-linux 0.1.0` is on crates.io, the dependent crates resolve and
+the full target verifies everything:
+
+```sh
 make package
 ```
 
 Or directly:
 
 ```sh
-cargo package -p ldlt-arm-core --list && cargo package -p ldlt-arm-core
-cargo package -p ldlt-arm-devs --list && cargo package -p ldlt-arm-devs
-cargo package -p ldlt-arm9p --list && cargo package -p ldlt-arm9p
-cargo package -p ldlt-arm-linux --list && cargo package -p ldlt-arm-linux
-cargo package -p ldlt-arm-linux-wasm --list && cargo package -p ldlt-arm-linux-wasm
-cargo package -p rbrix --list && cargo package -p rbrix
+cargo package -p ldlt-arm-core
+cargo package -p ldlt-arm-devs
+cargo package -p ldlt-arm9p
+cargo package -p ldlt-arm-linux
+cargo package -p ldlt-arm-linux-wasm
+cargo package -p rbrix
 ```
 
 `ldlt-arm-devs`, `ldlt-arm-linux`, `ldlt-arm-linux-wasm`, and `rbrix` depend on
 the other workspace crates by both version and path, so the workspace builds
-locally while published manifests keep their crates.io semantics.
-
-Publish in dependency order: `ldlt-arm-linux` must be on crates.io before
-`cargo package` can resolve it for `ldlt-arm-linux-wasm` and `rbrix`. Until then,
-those two packages need a local source overlay (or `--list`, which does not
-resolve dependencies).
+locally while published manifests keep their crates.io semantics. Publish in
+dependency order: `ldlt-arm-linux` first, then the wasm machine and `rbrix`.
 
 ## License
 
