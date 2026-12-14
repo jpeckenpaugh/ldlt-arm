@@ -23,6 +23,24 @@ cargo build -p ldlt-arm-linux-wasm --release --target wasm32-unknown-unknown
 The crate is `crate-type = ["cdylib"]`: it defines its own `#[panic_handler]`
 and `#[global_allocator]`, so it is not also built as an `rlib`.
 
+## Build requirements
+
+The wasm module needs an 8 MiB stack. `lterm::Terminal::resize` builds a
+full-size (up to 132x50) scratch grid on the stack, and the default wasm stack
+(~1 MiB) is too small for that plus the boot frames. Without this link flag the
+module traps with an out-of-bounds memory access in `Terminal::write_bytes`
+during boot.
+
+Add this to the consuming workspace's `.cargo/config.toml`:
+
+```toml
+[target.wasm32-unknown-unknown]
+rustflags = ["-C", "link-arg=-zstack-size=8388608"]
+```
+
+This workspace ships the same setting in `.cargo/config.toml`; the flag is
+mandatory for downstream builds that depend on this crate from crates.io.
+
 ## ABI
 
 The exported names and `ABI_VERSION = 1` are unchanged from the original
