@@ -1,5 +1,10 @@
 # Changelog
 
+## 0.1.3 — 2026-12-14
+
+- Repository moved to https://github.com/jpeckenpaugh/ldlt-arm.
+- No API or behavior changes; this release updates crates.io metadata.
+
 ## 0.1.2 — 2026-12-12
 
 - Exposed the ARMv7 identification registers Linux 3.19 reads during

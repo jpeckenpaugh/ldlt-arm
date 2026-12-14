@@ -4,11 +4,11 @@ version = 3
 
 [[package]]
 name = "ldlt-arm-core"
-version = "0.1.2"
+version = "0.1.3"
 
 [[package]]
 name = "ldlt-arm-devs"
-version = "0.1.0"
+version = "0.1.3"
 dependencies = [
  "ldlt-arm-core",
  "ldlt-arm9p",
@@ -16,4 +16,4 @@ dependencies = [
 
 [[package]]
 name = "ldlt-arm9p"
-version = "0.1.0"
+version = "0.1.3"

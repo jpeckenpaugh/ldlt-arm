@@ -38,9 +38,9 @@ transport).
 
 | Crate | Version | crates.io | Docs |
 | --- | --- | --- | --- |
-| `ldlt-arm-core` | 0.1.2 | [crates.io](https://crates.io/crates/ldlt-arm-core) | [docs.rs](https://docs.rs/ldlt-arm-core) |
-| `ldlt-arm-devs` | 0.1.0 | [crates.io](https://crates.io/crates/ldlt-arm-devs) | [docs.rs](https://docs.rs/ldlt-arm-devs) |
-| `ldlt-arm9p` | 0.1.0 | [crates.io](https://crates.io/crates/ldlt-arm9p) | [docs.rs](https://docs.rs/ldlt-arm9p) |
+| `ldlt-arm-core` | 0.1.3 | [crates.io](https://crates.io/crates/ldlt-arm-core) | [docs.rs](https://docs.rs/ldlt-arm-core) |
+| `ldlt-arm-devs` | 0.1.3 | [crates.io](https://crates.io/crates/ldlt-arm-devs) | [docs.rs](https://docs.rs/ldlt-arm-devs) |
+| `ldlt-arm9p` | 0.1.3 | [crates.io](https://crates.io/crates/ldlt-arm9p) | [docs.rs](https://docs.rs/ldlt-arm9p) |
 
 Library names are `ldlt_arm_core`, `ldlt_arm_devs`, and `ldlt_arm9p`.
 
