@@ -69,9 +69,15 @@ jobs:
       # prompt. It needs no guest rootfs build: it loads web/linux/share.bin
       # when present (committed) and otherwise falls back to the module's
       # built-in DemoFs. Kernel blobs are the committed Image-*/initramfs-*/
-      # vexpress-brix-*.dtb files.
-      - name: Boot gate (Linux 3.19)
-        run: node scripts/linux-wasm-check.mjs --dir web/linux --kernel 3.19
+      # vexpress-brix-*.dtb files. Run every bundled kernel so PRs catch
+      # regressions anywhere; `set -e` aborts on the first failing kernel.
+      - name: Boot gates (all kernels)
+        run: |
+          set -e
+          for kernel in 2.6 3.19 4.19 5.15 6.19; do
+            echo "==> Linux $kernel"
+            node scripts/linux-wasm-check.mjs --dir web/linux --kernel "$kernel"
+          done
 
       - uses: actions/configure-pages@v5
 

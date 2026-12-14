@@ -8,7 +8,7 @@ set -u
 
 ROOT=$(CDPATH= cd -- "$(dirname -- "$0")/../.." && pwd)
 BUILD="$ROOT/build/linux-2.6.39"
-BIN="$ROOT/rust/rbrix/target/release/rbrix"
+BIN="$ROOT/target/release/rbrix"
 IMAGE="$BUILD/Image-2.6.39.4"
 INITRAMFS="$BUILD/initramfs-2.6.39.4.cpio.gz"
 
@@ -19,7 +19,7 @@ for f in "$IMAGE" "$INITRAMFS"; do
     fi
 done
 if [ ! -x "$BIN" ]; then
-    cargo build --manifest-path "$ROOT/rust/rbrix/Cargo.toml" --release >/dev/null
+    (cd "$ROOT" && cargo build -p rbrix --release >/dev/null)
 fi
 
 COMMON="--boot --atags --root $BUILD --9p $ROOT/share --9p-tag share --image $IMAGE --initramfs $INITRAMFS --initramfs-base 0x01000000"

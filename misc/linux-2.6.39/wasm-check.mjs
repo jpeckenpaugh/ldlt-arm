@@ -1,8 +1,8 @@
-// Minimal Node harness for the arm-linux-wasm ATAGS ABI.
+// Minimal Node harness for the ldlt-arm-linux-wasm ATAGS ABI.
 //
 //   node misc/linux-2.6.39/wasm-check.mjs
 //
-// Instantiates rust/arm-linux-wasm (no imports), loads the 2.6.39.4 Image
+// Instantiates crates/ldlt-arm-linux-wasm (no imports), loads the 2.6.39.4 Image
 // and initramfs through `linux_load_atags`, boots with `linux_boot_atags`
 // (no DTB), and waits for the BusyBox prompt in the terminal text.  This is
 // a self-check of the wasm ABI; the browser page is wired separately.
@@ -14,7 +14,7 @@ const here = path.dirname(fileURLToPath(import.meta.url));
 const root = path.resolve(here, "../..");
 const wasmPath = path.join(
   root,
-  "rust/arm-linux-wasm/target/wasm32-unknown-unknown/release/arm_linux_wasm.wasm",
+  "target/wasm32-unknown-unknown/release/ldlt_arm_linux_wasm.wasm",
 );
 const build = path.join(root, "build/linux-2.6.39");
 

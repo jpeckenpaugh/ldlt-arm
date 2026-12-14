@@ -38,7 +38,7 @@ tar -C /work -xf "$TARBALL"
 
 cd "$SRC"
 
-# arm-core 0.1.2 models cache maintenance by MVA (DCIMVAC/DCCMVAC/DCCIMVAC)
+# arm-core 0.1.3 models cache maintenance by MVA (DCIMVAC/DCCMVAC/DCCIMVAC)
 # but not the set/way form DCISW (MCR p15,0,Rt,c7,c6,2). 4.19's
 # v7_invalidate_l1() runs unconditionally from __v7_setup and loops over
 # CCSIDR; 3.19 used v7_flush_dcache_louis(), which is a no-op here because

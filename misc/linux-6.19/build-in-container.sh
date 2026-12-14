@@ -39,7 +39,7 @@ fi
 
 cd "$SRC"
 
-# arm-core 0.1.2 models cache maintenance by MVA (DCIMVAC/DCCMVAC/DCCIMVAC)
+# arm-core 0.1.3 models cache maintenance by MVA (DCIMVAC/DCCMVAC/DCCIMVAC)
 # but not the set/way form DCISW (MCR p15,0,Rt,c7,c6,2). 6.19's
 # v7_invalidate_l1() runs unconditionally from __v7_setup; there is no cache to
 # invalidate in the emulator, so turn the function into an immediate return.
@@ -58,7 +58,7 @@ else
     echo "==> v7_invalidate_l1 not present; no cache patch needed"
 fi
 
-# ldlt-arm-core 0.1.2 treats unimplemented CP15 ID-register reads as undefined
+# ldlt-arm-core 0.1.3 treats unimplemented CP15 ID-register reads as undefined
 # instructions. 6.19's cpuid_init_hwcaps() reads two registers the core does
 # not decode:
 #   ISAR6  mrc p15, 0, Rt, c0, c2, 7   (first fault: c0a5749c)
