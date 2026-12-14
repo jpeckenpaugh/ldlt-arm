@@ -1,6 +1,6 @@
 // Full-machine snapshots for the /linux/ page.
 //
-// The wasm module owns everything: guest RAM, CPU, devices, 9P/ArchiveFs, the
+// The wasm module owns everything: guest RAM, CPU, devices, 9P/MemFs, the
 // terminal grid, time/steps, and its clocks all live in linear memory plus wasm
 // globals. A running instance therefore snapshots as one contiguous
 // `memory.buffer` copy. Restoring that copy into a freshly instantiated

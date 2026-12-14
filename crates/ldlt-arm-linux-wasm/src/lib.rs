@@ -19,6 +19,10 @@
 //! linux_run(max_steps) -> status        0 budget, 3 fault
 //! linux_steps()/linux_pc()/linux_fault()
 //! scratch_ptr()/scratch_cap()           JS <-> wasm byte staging
+//! share_add_file(path_len, mode, len)   add a file to the live 9P share
+//! share_remove(path_len)                remove a share file (or empty dir)
+//! share_count()                         number of regular files in the share
+//! share_clear()                         reset the share to an empty root
 //! term_input(len)/term_paste(len)       keyboard bytes from scratch
 //! term_render() -> changed              redraw dirty rows, 1 when blitted
 //! term_blink(on)                        cursor blink phase
@@ -43,19 +47,20 @@ use ldlt_arm_linux::ldlt_arm9p::HostFs;
 use ldlt_arm_linux::{BlobKind, BootError, RunStatus, Runner, PROFILES};
 use lterm::Terminal;
 
-mod archive_fs;
-mod demo_fs;
+mod mem_fs;
 
-use archive_fs::ArchiveFs;
-use demo_fs::DemoFs;
+use mem_fs::{MemFs, SharedFs};
 
 const ABI_VERSION: u32 = 1;
 
 /// Guest RAM: matches the 128 MiB machine used by all profiles.
 const RAM_SIZE: usize = 128 * 1024 * 1024;
-/// Backing arena for the machine's RAM vector, device queues, and the read-only
-/// demo 9P share.
-const ARENA_SIZE: usize = 192 * 1024 * 1024;
+/// Backing arena for the machine's RAM vector, device queues, and the mutable
+/// 9P share. 128 MiB goes to guest RAM; a fully populated 48 MiB `share.bin`
+/// (which `MemFs` copies out of the static `SHARE` buffer) plus uploads needs
+/// the rest. 256 MiB leaves ~80 MiB of headroom while keeping the wasm image
+/// comfortably inside browser limits.
+const ARENA_SIZE: usize = 256 * 1024 * 1024;
 /// One boot blob at a time (the 3.19 Image is ~6.3 MiB, 4.19 needs headroom).
 const ASSET_CAP: usize = 24 * 1024 * 1024;
 /// Shared staging for keyboard input and screen text.
@@ -127,12 +132,15 @@ static GLOBAL_ALLOCATOR: BumpAllocator = BumpAllocator;
 
 static mut ASSET: [u8; ASSET_CAP] = [0; ASSET_CAP];
 static mut SHARE: [u8; SHARE_CAP] = [0; SHARE_CAP];
-static SHARE_LEN: AtomicUsize = AtomicUsize::new(0);
 static mut SCRATCH: [u8; SCRATCH_CAP] = [0; SCRATCH_CAP];
 static mut FB: [u32; FB_W * FB_H] = [0; FB_W * FB_H];
 static mut TERM: Term = Terminal::new();
 
 static mut RUNNER: Option<Runner> = None;
+/// The one mutable share tree. `host_fs()` and the upload ABI clone the same
+/// `Rc`, so new files become visible to the live 9P server without replacing
+/// (and resetting) its fids.
+static mut FS: Option<SharedFs> = None;
 
 static mut DIRTY: bool = true;
 static mut OUTPUT_SEQ: u32 = 0;
@@ -154,15 +162,21 @@ fn panic(_info: &core::panic::PanicInfo) -> ! {
 // Static accessors.
 // ---------------------------------------------------------------------------
 
-fn host_fs() -> alloc::boxed::Box<dyn HostFs> {
-    let len = SHARE_LEN.load(Ordering::Relaxed);
-    if len > 0 {
-        let data = unsafe { core::slice::from_raw_parts(addr_of!(SHARE) as *const u8, len) };
-        if let Ok(fs) = ArchiveFs::parse(data) {
-            return alloc::boxed::Box::new(fs);
+fn fs_handle() -> SharedFs {
+    unsafe {
+        let slot = &mut *addr_of_mut!(FS);
+        if slot.is_none() {
+            *slot = Some(SharedFs::new(MemFs::demo()));
+        }
+        match slot {
+            Some(fs) => fs.clone(),
+            None => unreachable!(),
         }
     }
-    alloc::boxed::Box::new(DemoFs::new())
+}
+
+fn host_fs() -> alloc::boxed::Box<dyn HostFs> {
+    alloc::boxed::Box::new(fs_handle())
 }
 
 fn new_runner() -> Runner {
@@ -235,17 +249,87 @@ pub extern "C" fn linux_share_cap() -> u32 {
     SHARE_CAP as u32
 }
 
-/// Record the number of bytes JS copied into `linux_share_ptr()`. Must be
-/// called before `linux_boot`; a zero length falls back to `DemoFs`.
+/// Replace the share tree from a packed `A9FS` archive copied into
+/// `linux_share_ptr()`. A zero length (or no archive) resets the built-in
+/// `README`/`hello.txt` demo files. The existing `SharedFs` handle is kept, so a
+/// running machine observes the new contents; the 9P backend is reinstalled so
+/// pre-boot seeding also works when no runner exists yet.
+///
+/// Returns 0 on success, -1 if `len` exceeds the cap, -2 if the archive is
+/// malformed.
 #[no_mangle]
 pub extern "C" fn linux_share_load(len: u32) -> i32 {
     let len = len as usize;
     if len > SHARE_CAP {
         return -1;
     }
-    SHARE_LEN.store(len, Ordering::Relaxed);
+    let fs = if len == 0 {
+        MemFs::demo()
+    } else {
+        let data = unsafe { core::slice::from_raw_parts(addr_of!(SHARE) as *const u8, len) };
+        match MemFs::from_archive(data) {
+            Ok(fs) => fs,
+            Err(()) => return -2,
+        }
+    };
+    fs_handle().reset(fs);
     install_share();
     0
+}
+
+/// Add or overwrite a file in the live share.
+///
+/// `path_len` bytes are read from `scratch_ptr()` and `data_len` bytes from
+/// `linux_asset_ptr()`. Paths are relative to the share root (`bin/tool`, not
+/// `/bin/tool`) and must not contain empty components or `..`. Intermediate
+/// directories are created; `mode` 0 means 0644, while the browser UI passes
+/// 0755 for uploaded executables. Returns 0 on success, -1 for a bad length,
+/// -2 for an invalid path or filesystem error.
+///
+/// The machine's 9P backend shares this tree, so the file is immediately
+/// readable. Guest attribute caching may hide it briefly: remount the share or
+/// run `echo 3 > /proc/sys/vm/drop_caches` if `ls` does not show it.
+#[no_mangle]
+pub extern "C" fn share_add_file(path_len: u32, mode: u32, data_len: u32) -> i32 {
+    let path_len = path_len as usize;
+    let data_len = data_len as usize;
+    if path_len == 0 || path_len > SCRATCH_CAP || data_len > ASSET_CAP {
+        return -1;
+    }
+    let path = unsafe { core::slice::from_raw_parts(addr_of!(SCRATCH) as *const u8, path_len) };
+    let data = unsafe { core::slice::from_raw_parts(addr_of!(ASSET) as *const u8, data_len) };
+    match fs_handle().add_file(path, mode, data) {
+        Ok(()) => 0,
+        Err(()) => -2,
+    }
+}
+
+/// Remove a file (or an empty directory) from the share. `path_len` bytes are
+/// read from `scratch_ptr()`. Returns 0 on success, -1 for a bad length, -2 if
+/// the path is missing or not removable.
+#[no_mangle]
+pub extern "C" fn share_remove(path_len: u32) -> i32 {
+    let path_len = path_len as usize;
+    if path_len == 0 || path_len > SCRATCH_CAP {
+        return -1;
+    }
+    let path = unsafe { core::slice::from_raw_parts(addr_of!(SCRATCH) as *const u8, path_len) };
+    match fs_handle().remove_path(path) {
+        Ok(()) => 0,
+        Err(()) => -2,
+    }
+}
+
+/// Number of regular files currently exposed through the share.
+#[no_mangle]
+pub extern "C" fn share_count() -> u32 {
+    fs_handle().file_count()
+}
+
+/// Reset the share to an empty root (no files, no demo entries).
+#[no_mangle]
+pub extern "C" fn share_clear() {
+    fs_handle().reset(MemFs::empty());
 }
 
 /// Set the guest physical address the initramfs is loaded at. Must be called

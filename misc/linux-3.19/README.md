@@ -49,16 +49,25 @@ Lodolite terminal) into one wasm32 module. The guest's PL011 is wired straight
 into the terminal parser, and a 9P share backs `/mnt/share`.
 
 `make linux-wasm` packs the host `./share` directory into
-`web/linux/share.bin`; `linux.js` copies it into the module's read-only
-`ArchiveFs` before boot. The bundle is committed for the Pages deploy, so
-the browser sees the same files as the native boot. Without a bundle (or when
+`web/linux/share.bin`; `linux.js` copies it into the module's mutable `MemFs`
+before boot. The bundle is committed for the Pages deploy, so the browser sees
+the same files as the native boot. Without a bundle (or when
 `LINUX_WASM_SHARE=/nonexistent` skips it), the page falls back to the built-in
-`DemoFs` (`README`, `hello.txt`). Use `LINUX_WASM_SHARE=DIR` to pack a
+demo files (`README`, `hello.txt`). Use `LINUX_WASM_SHARE=DIR` to pack a
 different directory.
+
+The browser page can also add files at runtime: **📁 Upload** or drag-and-drop
+onto the terminal writes to `/mnt/share/bin/<name>` (mode 0755) through the
+`share_add_file` wasm ABI. The guest sees the new files over the existing
+virtio-9P device without a reboot; if its attribute cache still shows the old
+directory, remount the share (`umount /mnt/share && mount -t 9p -o
+trans=virtio,version=9p2000.u share /mnt/share`) or drop caches. Uploaded ARM
+static binaries are immediately runnable.
 
 ```sh
 make linux-wasm          # build the module + refresh web/linux/ artifacts + share.bin
 make linux-wasm-check    # headless Node gate (loads share.bin when present)
+make linux-upload-check  # headless upload/binary gate on Linux 6.19
 make linux-wasm-serve    # http://localhost:8080/linux/ (LINUX_WASM_PORT overrides)
 ```
 

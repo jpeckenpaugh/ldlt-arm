@@ -54,7 +54,7 @@ python3 -m http.server 8000 --directory web
 | `Image-*.gz` | gzip-compressed kernel `Image` files |
 | `initramfs-*.cpio.gz` | BusyBox 1.38.0 initramfs (gzip; 3.19 rejects LZO) |
 | `vexpress-brix-*.dtb` | Compiled board DTBs |
-| `share.bin` | Optional packed read-only 9P `/mnt/share` tree (see below); not committed |
+| `share.bin` | Optional packed mutable 9P `/mnt/share` tree (see below); not committed |
 | `linux-machine.wasm` | Built by `build.sh`; not committed |
 
 `linux.js` keeps an `ASSET_VERSION` cache-buster; bump it together with the
@@ -64,8 +64,16 @@ python3 -m http.server 8000 --directory web
 
 `share.bin` is a prebuilt 9P archive mounted at `/mnt/share`. It is
 **optional and not committed**. Without it the module uses the built-in
-`DemoFs` (`README` and `hello.txt`), so the demo still boots and CI needs no
+demo files (`README` and `hello.txt`), so the demo still boots and CI needs no
 guest rootfs build.
+
+The file tree is mutable at runtime. The page's **📁 Upload** button and the
+drag-and-drop zone on the terminal write each file to the selected destination
+(`bin/` by default) with mode 0755 through the `share_add_file` wasm export.
+The running machine shares the same `MemFs`, so files appear over the existing
+virtio-9P device without networking, a kernel change, or a reboot. If the guest
+does not list a new file immediately, remount `/mnt/share` or run
+`echo 3 > /proc/sys/vm/drop_caches` to drop the 9P attribute cache.
 
 To use a local share, pack a host directory into the archive (see
 `misc/linux-3.19/README.md`) and copy it to `web/linux/share.bin`; the dev
@@ -95,11 +103,16 @@ Each `misc/linux-*/build.sh` builds in a pinned container and writes to
 
 ```sh
 node scripts/linux-wasm-check.mjs --dir web/linux --kernel 3.19
+node scripts/linux-upload-check.mjs --kernel 6.19
 ```
 
-Loads the built wasm, boots the selected kernel, waits for the BusyBox prompt,
-and runs a few shell checks. It uses a local `share.bin` when present and the
-built-in `DemoFs` otherwise, so it needs no guest rootfs build.
+The first boots the selected kernel, waits for the BusyBox prompt, and runs a
+few shell checks. The second uploads a text file before boot and checks
+`cat /mnt/share/bin/upload.txt`; pass `--binary PATH --name NAME` to upload an
+ARM static binary with mode 0755 and run it, and `--after-boot` to upload into
+an already-mounted share instead of seeding before boot. Both scripts use a
+local `share.bin` when present and the built-in demo files otherwise, so they
+need no guest rootfs build.
 
 ## Deployment
 

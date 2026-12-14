@@ -4,8 +4,8 @@ A **wasm32 `no_std` VExpress machine that boots Linux to a BusyBox shell** in
 the browser.
 
 The crate is the wasm32 sibling of `rbrix --boot`. It owns a static arena and
-bump allocator, the terminal grid, the framebuffer, the read-only 9P shares, and
-a C ABI (`linux_*`, `term_*`, `scratch_*`). The CPU, machine, kernel profiles,
+bump allocator, the terminal grid, the framebuffer, a mutable in-memory 9P
+share, and a C ABI (`linux_*`, `share_*`, `term_*`, `scratch_*`). The CPU, machine, kernel profiles,
 ATAGS/DTB setup, and the Linux trap loop come from
 [`ldlt-arm-linux`](https://crates.io/crates/ldlt-arm-linux); the character
 terminal comes from [`lterm`](https://crates.io/crates/lterm).
@@ -68,6 +68,13 @@ linux_load_atags(kind, len)            image/initramfs only (no DTB)
 linux_set_initramfs_base(addr)
 linux_set_ram_mb(mb)
 linux_set_time_scale(ns)
+linux_share_ptr()/linux_share_cap()  staging for a packed A9FS share.bin
+linux_share_load(len)                seed the mutable MemFs from share.bin
+share_add_file(path_len, mode, len)  add/overwrite a file (scratch path,
+                                     asset data); 0 ok, <0 error
+share_remove(path_len)               remove a file or empty directory
+share_count() -> u32                 number of regular files
+share_clear()                        reset to an empty root
 linux_boot() / linux_boot_atags()
 linux_run(max_steps) -> 0 budget, 3 fault
 linux_steps()/linux_pc()/linux_fault()/linux_output_seq()

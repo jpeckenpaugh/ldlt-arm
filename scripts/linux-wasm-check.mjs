@@ -2,7 +2,7 @@
 // Headless gate for the wasm32 Linux boot: load the selected kernel's blobs
 // (--kernel 2.6|3.19|4.19|5.15|6.19), drive the machine until the BusyBox prompt, then run a
 // couple of commands. If DIR/share.bin exists it is loaded as the read-only
-// /mnt/share tree; otherwise the built-in DemoFs (README + hello.txt) is used.//
+// /mnt/share tree; otherwise the built-in demo files (README + hello.txt) are used.//
 //   node scripts/linux-wasm-check.mjs [--dir DIR] [--kernel 2.6|3.19|4.19|5.15|6.19]
 //
 // Exits 0 only if the guest reaches `~ #` and answers `busybox` and shell

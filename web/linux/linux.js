@@ -75,7 +75,7 @@ const ASSETS =
 // Cache-buster for every Linux asset. Bump with the index.html script tag when
 // a kernel/initramfs/DTB/share changes; GitHub Pages serves the old copy for
 // hours.
-const ASSET_VERSION = "20261213l";
+const ASSET_VERSION = "20261214a";
 
 // Terminal viewport choices. The wasm terminal is compiled for 132x50 max.
 const SIZES = {
@@ -220,6 +220,9 @@ const bootTurboToggle = document.getElementById("boot-turbo");
 const sleepButton = document.getElementById("sleep");
 const snapshotButton = document.getElementById("snapshot");
 const clearSnapshotButton = document.getElementById("clear-snapshot");
+const uploadButton = document.getElementById("upload");
+const uploadInput = document.getElementById("upload-input");
+const uploadDest = document.getElementById("upload-dest");
 
 // Reflect the selected kernel in the title, heading, and selector.
 document.title = `Linux ${KERNEL.label} on Lodolite Brix (wasm32)`;
@@ -316,6 +319,8 @@ let image = null;
 let running = false;
 let booted = false;
 let asleep = false;
+let booting = false;
+let uploading = false;
 let chunk = 250_000;
 let lastPerfAt = 0;
 let lastPerfSteps = 0;
@@ -752,6 +757,111 @@ function bytesView(ptr, len) {
   return new Uint8Array(mem.buffer, ptr, len);
 }
 
+function hasFileDrag(event) {
+  const types = event.dataTransfer?.types;
+  return Boolean(types && Array.from(types).includes("Files"));
+}
+
+// Upload one or more browser files into the live 9P share. Files land under
+// the selected destination (bin/ by default) with mode 0755 so executables are
+// runnable in the guest.
+async function uploadFiles(fileList) {
+  const files = Array.from(fileList || []);
+  if (!files.length) return;
+  if (!wasm || typeof wasm.share_add_file !== "function") {
+    setStatus("upload needs the latest wasm module; reload the page");
+    return;
+  }
+  if (booting) {
+    setStatus("wait for the boot to finish before uploading");
+    return;
+  }
+  if (uploading) return;
+  uploading = true;
+
+  const dest = uploadDest?.value ? uploadDest.value : "bin";
+  const folder = dest === "." ? "" : `${dest}/`;
+  let added = 0;
+  try {
+    for (const file of files) {
+      try {
+        const bytes = new Uint8Array(await file.arrayBuffer());
+        const path = `${folder}${file.name}`;
+        const pathBytes = encoder.encode(path);
+        const pathCap = wasm.scratch_cap();
+        const dataCap = wasm.linux_asset_cap();
+        if (!pathBytes.length || pathBytes.length > pathCap) {
+          throw new Error(`path is ${pathBytes.length} bytes (cap ${pathCap})`);
+        }
+        if (bytes.length > dataCap) {
+          throw new Error(`file is ${formatBytes(bytes.length)} (cap ${formatBytes(dataCap)})`);
+        }
+        bytesView(wasm.scratch_ptr(), pathBytes.length).set(pathBytes);
+        bytesView(wasm.linux_asset_ptr(), bytes.length).set(bytes);
+        const rc = wasm.share_add_file(pathBytes.length, 0o755, bytes.length);
+        if (rc !== 0) throw new Error(`share_add_file returned ${rc}`);
+        added += 1;
+        setStatus(`added /mnt/share/${path} (${formatBytes(bytes.length)})`, true);
+      } catch (error) {
+        setStatus(`upload failed for ${file.name}: ${error.message || error}`);
+      }
+    }
+  } finally {
+    uploading = false;
+  }
+
+  if (!added) return;
+  if (booted) {
+    setStatus(
+      `added ${added} file(s) to /mnt/share/${folder} · if the guest does not see them, remount: ` +
+        `umount /mnt/share && mount -t 9p -o trans=virtio,version=9p2000.u share /mnt/share`,
+      true,
+    );
+    statusHoldUntil = performance.now() + 12000;
+  }
+}
+
+if (uploadButton && uploadInput) {
+  uploadButton.addEventListener("click", () => uploadInput.click());
+  uploadInput.addEventListener("change", () => {
+    const files = uploadInput.files;
+    uploadInput.value = "";
+    uploadFiles(files);
+  });
+}
+
+if (stage) {
+  stage.addEventListener("dragenter", (event) => {
+    if (!hasFileDrag(event)) return;
+    event.preventDefault();
+    stage.classList.add("dragover");
+  });
+  stage.addEventListener("dragover", (event) => {
+    if (!hasFileDrag(event)) return;
+    event.preventDefault();
+    event.dataTransfer.dropEffect = "copy";
+    stage.classList.add("dragover");
+  });
+  stage.addEventListener("dragleave", (event) => {
+    if (event.relatedTarget && stage.contains(event.relatedTarget)) return;
+    stage.classList.remove("dragover");
+  });
+  stage.addEventListener("drop", (event) => {
+    if (!hasFileDrag(event)) return;
+    event.preventDefault();
+    stage.classList.remove("dragover");
+    uploadFiles(event.dataTransfer.files);
+  });
+}
+
+// Never let a stray drop navigate the page away from the console.
+window.addEventListener("dragover", (event) => {
+  if (hasFileDrag(event)) event.preventDefault();
+});
+window.addEventListener("drop", (event) => {
+  if (hasFileDrag(event) && !stage?.contains(event.target)) event.preventDefault();
+});
+
 // The DTB carries a fixed-width `mem=NNNM` bootarg. Replace its three digits
 // in place so the guest uses the selected RAM tier without rebuilding the DTB.
 function patchDtbRam(bytes, mb) {
@@ -776,6 +886,7 @@ function patchDtbRam(bytes, mb) {
 }
 
 async function boot() {
+  booting = true;
   setStatus("loading machine…");
   const wasmBytes = await fetchBytes(`./linux-machine.wasm?v=${ASSET_VERSION}`, "wasm");
   const { instance } = await WebAssembly.instantiate(wasmBytes, {});
@@ -840,6 +951,7 @@ async function boot() {
         statusHoldUntil = performance.now() + 6000;
         startCursorBlink();
         schedule();
+        booting = false;
         return;
       }
     } catch (error) {
@@ -880,8 +992,8 @@ async function boot() {
 
   // Optional: a packed copy of the host share/ directory, mounted in the guest
   // at /mnt/share over the 9P tag `share`. The local `make linux-wasm` writes
-  // web/linux/share.bin; a deployed build without it keeps the built-in DemoFs
-  // (README + hello.txt).
+  // web/linux/share.bin; a deployed build without it keeps the built-in demo
+  // files (README + hello.txt). Uploads mutate the same MemFs afterwards.
   if (typeof wasm.linux_share_cap === "function") {
     try {
       setStatus("loading /mnt/share…");
@@ -915,6 +1027,7 @@ async function boot() {
   setStatus(`booting Linux ${KERNEL.label}…`);
   startCursorBlink();
   schedule();
+  booting = false;
 }
 
 function startCursorBlink() {
@@ -1309,6 +1422,7 @@ updateSleepUI();
 boot().catch((error) => {
   console.error(error);
   running = false;
+  booting = false;
   asleep = false;
   updateSleepUI();
   setStatus("failed to start");

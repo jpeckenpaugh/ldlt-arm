@@ -95,6 +95,23 @@
         overflow: hidden;
         box-shadow: 0 20px 70px rgb(0 0 0 / 55%);
       }
+      #stage.dragover {
+        border-color: var(--accent);
+        box-shadow: 0 0 0 2px rgb(99 214 164 / 45%), 0 20px 70px rgb(0 0 0 / 55%);
+      }
+      #drop-overlay {
+        position: absolute;
+        inset: 0;
+        display: none;
+        align-items: center;
+        justify-content: center;
+        background: rgb(5 12 9 / 82%);
+        color: var(--accent);
+        font-size: 16px;
+        letter-spacing: 0.04em;
+        pointer-events: none;
+      }
+      #stage.dragover #drop-overlay { display: flex; }
       #screen {
         display: block;
         width: 100%;
@@ -220,6 +237,14 @@
       </label>
       <label class="control fit" title="Run the boot with a large host frame budget; normal Speed returns at the shell prompt"><input type="checkbox" id="boot-turbo" checked /> Turbo boot</label>
       <label class="control fit"><input type="checkbox" id="fit" /> Fit</label>
+      <label class="control" title="Destination folder inside /mnt/share for uploaded files">Upload to
+        <select id="upload-dest" aria-label="Upload destination">
+          <option value="bin">bin/</option>
+          <option value="tools">tools/</option>
+          <option value=".">/</option>
+        </select>
+      </label>
+      <button id="upload" type="button" title="Upload files to /mnt/share (mode 0755)">📁 Upload</button>
       <button id="keys" type="button" aria-pressed="false" aria-controls="keybar">Keys</button>
       <button id="sleep" type="button" title="Stop scheduling CPU slices but keep the machine in RAM">Sleep</button>
       <button id="snapshot" type="button" title="Save the current guest state for fast restore">Snapshot</button>
@@ -229,8 +254,11 @@
 
     <div id="stage">
       <canvas id="screen" tabindex="0" aria-label="Linux serial console"></canvas>
-      <div id="hint">click the terminal, then type</div>
+      <div id="hint">click the terminal, then type · drop files anywhere to upload</div>
+      <div id="drop-overlay">drop files to upload to /mnt/share</div>
     </div>
+
+    <input id="upload-input" type="file" multiple hidden />
 
     <input
       id="terminal-input"
@@ -266,6 +294,6 @@
       <span id="perf"></span>
     </footer>
 
-    <script type="module" src="./linux.js?v=20261213l"></script>
+    <script type="module" src="./linux.js?v=20261214a"></script>
   </body>
 </html>
