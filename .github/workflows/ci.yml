@@ -42,11 +42,16 @@ jobs:
           cargo package -p ldlt-arm-linux-wasm --list
           cargo package -p rbrix --list
 
-      - name: Package verification
+      - name: Package verification (pre-publish)
         run: |
           cargo package -p ldlt-arm-core
           cargo package -p ldlt-arm-devs
           cargo package -p ldlt-arm9p
           cargo package -p ldlt-arm-linux
-          cargo package -p ldlt-arm-linux-wasm
-          cargo package -p rbrix
+          # Dependency-order gate: ldlt-arm-linux-wasm 0.1.0 and rbrix 0.1.1
+          # depend on ldlt-arm-linux 0.1.0, which is not on crates.io yet, so
+          # `cargo package` cannot resolve them pre-publish. Their --list step
+          # above still verifies the packaged file set. After publishing
+          # ldlt-arm-linux, restore full verification with:
+          #   cargo package -p ldlt-arm-linux-wasm
+          #   cargo package -p rbrix
