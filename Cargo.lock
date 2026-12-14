@@ -15,5 +15,71 @@ dependencies = [
 ]
 
 [[package]]
+name = "ldlt-arm-linux"
+version = "0.1.0"
+dependencies = [
+ "ldlt-arm-core",
+ "ldlt-arm-devs",
+ "ldlt-arm9p",
+]
+
+[[package]]
+name = "ldlt-arm-linux-wasm"
+version = "0.1.0"
+dependencies = [
+ "ldlt-arm-linux",
+ "lterm",
+]
+
+[[package]]
 name = "ldlt-arm9p"
 version = "0.1.3"
+
+[[package]]
+name = "ldlt-fiveseven"
+version = "0.1.0"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "e00a37077b8e9a525d6a4db4715307db2e8460fa09839a4ce221c18b48dc497e"
+
+[[package]]
+name = "ldlt-gles"
+version = "0.1.0"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "1efdb0b8560b74b343ca859d3751bd82f3f2d6112a8e5bbe782246026351af43"
+
+[[package]]
+name = "ldlt-gpu-device"
+version = "0.1.0"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "a9d046ded2e782be06349bff205c4ecedda4070f25095fc1e3caee1fcc7104b9"
+dependencies = [
+ "ldlt-gles",
+ "ldlt-gpu-protocol",
+]
+
+[[package]]
+name = "ldlt-gpu-protocol"
+version = "0.1.0"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "c2db1c021e9b3a642d4d35a36e2e7c7e2a7a9a552ab1d1e8ef3cf35cc74d7928"
+
+[[package]]
+name = "lterm"
+version = "0.1.1"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "9914012596c7305566cdf12e2299d53af45fe0eb1d065139583a2518b38281b7"
+dependencies = [
+ "ldlt-fiveseven",
+]
+
+[[package]]
+name = "rbrix"
+version = "0.1.1"
+dependencies = [
+ "ldlt-arm-core",
+ "ldlt-arm-devs",
+ "ldlt-arm-linux",
+ "ldlt-arm9p",
+ "ldlt-gpu-device",
+ "ldlt-gpu-protocol",
+]

@@ -1,0 +1,55 @@
+# rbrix
+
+**Lodolite Brix** is an ARMv7-A Versatile Express state machine with a native
+Linux runner and a wasm32 browser console. **Rust Brix** (`rbrix`) is the Rust
+implementation, built on the `ldlt-arm` crates.
+
+```sh
+cargo install rbrix
+```
+
+The Linux layer lives in
+[`ldlt-arm-linux`](https://crates.io/crates/ldlt-arm-linux); `rbrix` keeps the
+CLI, host 9P share, bare-metal ELF runner, and GPU self-test.
+
+## Linux boot
+
+The runner expects Linux boot blobs supplied by the caller:
+
+```sh
+rbrix --boot \
+  --image build/linux-3.19/Image-3.19.8 \
+  --dtb build/linux-3.19/vexpress-brix-3.19.dtb \
+  --initramfs build/linux-3.19/initramfs-3.19.8.cpio.gz \
+  --initramfs-base 0x00800000 \
+  --9p ./share --9p-tag share
+```
+
+When a blob flag is omitted, `--root` (default `.`) is searched for the
+profile's conventional file name (`Image-3.19.8`, `vexpress-brix-3.19.dtb`,
+`initramfs-3.19.8.cpio.gz`).
+
+2.6 uses `--atags --cmdline "console=ttyAMA0 mem=128M rdinit=/init"` and no
+DTB. The guest mounts the host share at `/mnt/share` with 9P tag `share`.
+
+## Other modes
+
+- `rbrix [--root DIR] [--check]` validates the three stock blobs.
+- `rbrix --baremetal FILE [--input FILE]` runs a flat-RAM ELF32 `ET_EXEC`
+  image with the small Linux syscall subset (`read`, `write`, `exit_group`)
+  plus the GPU hypercall.
+- `rbrix --gpu-selftest | --gpu-selftest-negative` runs the host-only GPU
+  reference scene.
+
+Kernel and userspace assets are built by the parent project; they are not
+embedded in this crate.
+
+## Provenance
+
+Extracted from `arm-rs-livive-net` at commit `727229c` (`rust/rbrix`) and
+relicensed by the author into `ldlt-arm`.
+
+## License
+
+MIT OR GPL-2.0-only — see [LICENSE-MIT](LICENSE-MIT) and
+[LICENSE-GPL-2.0](LICENSE-GPL-2.0).

@@ -1,3 +1,15 @@
 [workspace]
 resolver = "2"
 members = ["crates/*"]
+
+# The wasm machine is a `no_std` cdylib with its own panic handler. Host-side
+# `cargo check`/`clippy --all-targets` builds it for the host too, where the
+# default unwind runtime is unavailable, so the dev profile aborts.
+[profile.dev]
+panic = "abort"
+
+[profile.release]
+opt-level = 3
+lto = true
+panic = "abort"
+codegen-units = 1

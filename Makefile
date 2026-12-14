@@ -11,8 +11,8 @@ help:
 	  '  make clippy       clippy with warnings denied' \
 	  '  make test         workspace tests' \
 	  '  make build-wasm   workspace build for wasm32-unknown-unknown' \
-	  '  make package-list list files for all three crates' \
-	  '  make package      package + verify all three crates' \
+	  '  make package-list list files for all six crates' \
+	  '  make package      package + verify all six crates' \
 	  '  make clean        remove build artifacts'
 
 check: fmt-check clippy test
@@ -36,11 +36,17 @@ package-list:
 	$(CARGO) package -p ldlt-arm-core --list
 	$(CARGO) package -p ldlt-arm-devs --list
 	$(CARGO) package -p ldlt-arm9p --list
+	$(CARGO) package -p ldlt-arm-linux --list
+	$(CARGO) package -p ldlt-arm-linux-wasm --list
+	$(CARGO) package -p rbrix --list
 
 package:
 	$(CARGO) package -p ldlt-arm-core
 	$(CARGO) package -p ldlt-arm-devs
 	$(CARGO) package -p ldlt-arm9p
+	$(CARGO) package -p ldlt-arm-linux
+	$(CARGO) package -p ldlt-arm-linux-wasm
+	$(CARGO) package -p rbrix
 
 clean:
 	$(CARGO) clean

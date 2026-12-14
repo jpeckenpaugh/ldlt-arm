@@ -1,0 +1,33 @@
+[package]
+name = "ldlt-arm-linux-wasm"
+version = "0.1.0"
+edition = "2021"
+rust-version = "1.70"
+license = "MIT OR GPL-2.0-only"
+description = "wasm32 VExpress machine that boots Linux to a BusyBox shell over a terminal"
+repository = "https://github.com/jpeckenpaugh/ldlt-arm"
+documentation = "https://docs.rs/ldlt-arm-linux-wasm"
+readme = "README.md"
+keywords = ["arm", "wasm", "linux", "emulator", "terminal"]
+categories = ["emulators", "wasm", "no-std"]
+include = [
+    "src/**/*.rs",
+    "README.md",
+    "LICENSE-MIT",
+    "LICENSE-GPL-2.0",
+    "CHANGELOG.md",
+]
+
+[lib]
+name = "ldlt_arm_linux_wasm"
+path = "src/lib.rs"
+crate-type = ["cdylib"]
+test = false
+doctest = false
+
+[dependencies]
+ldlt-arm-linux = { version = "0.1.0", path = "../ldlt-arm-linux" }
+lterm = "0.1.1"
+
+[package.metadata.docs.rs]
+targets = ["wasm32-unknown-unknown"]

@@ -1,27 +1,40 @@
 # ldlt-arm
 
 A local monorepo for the **deterministic A32 stack**: a `no_std` ARMv7-A
-(A32) CPU core, a Versatile Express board model, and a 9P2000.u protocol
-engine. The crates are usable independently, but together they model a small
-deterministic machine with explicit host seams instead of hidden globals,
-threads, or clocks.
+(A32) CPU core, a Versatile Express board model, a 9P2000.u protocol engine, a
+reusable Linux boot layer, its wasm32 build, and the native `rbrix` runner. The
+crates are usable independently, but together they model a small deterministic
+machine with explicit host seams instead of hidden globals, threads, or clocks.
 
 ## Layout
 
 ```text
 ldlt-arm/
   crates/
-    ldlt-arm-core/   A32 CPU core, Bus/Host seams, CP15, MMU
-    ldlt-arm-devs/   Versatile Express machine and devices
-    ldlt-arm9p/      9P2000.u protocol engine with a HostFs seam
+    ldlt-arm-core/         A32 CPU core, Bus/Host seams, CP15, MMU
+    ldlt-arm-devs/         Versatile Express machine and devices
+    ldlt-arm9p/            9P2000.u protocol engine with a HostFs seam
+    ldlt-arm-linux/        Linux profiles, ATAGS/DTB, shared CPU runner
+    ldlt-arm-linux-wasm/   wasm32 cdylib: Linux machine + lterm console
+    rbrix/                 native CLI, host 9P share, ELF and GPU runners
 ```
 
 Dependency direction:
 
 ```text
-ldlt-arm-devs
+ldlt-arm-linux
   ├── ldlt-arm-core
+  ├── ldlt-arm-devs
   └── ldlt-arm9p
+
+ldlt-arm-linux-wasm
+  ├── ldlt-arm-linux
+  └── lterm
+
+rbrix
+  ├── ldlt-arm-linux
+  ├── ldlt-arm-core / ldlt-arm-devs / ldlt-arm9p
+  └── ldlt-gpu-device / ldlt-gpu-protocol
 
 ldlt-arm-core   (independent)
 ldlt-arm9p      (independent)
@@ -32,7 +45,8 @@ ldlt-arm9p      (independent)
 reply-frame-out state machine over a synchronous `HostFs` seam.
 `ldlt-arm-devs` wires those seams into a board model (RAM, PL011 UART, SP804
 timer, GIC-400, system registers/controller, and an optional virtio-9p
-transport).
+transport). `ldlt-arm-linux` adds the kernel profiles, ATAGS/DTB setup, and the
+deterministic CPU/machine runner shared by the wasm machine and `rbrix`.
 
 ## Crates
 
@@ -41,8 +55,12 @@ transport).
 | `ldlt-arm-core` | 0.1.3 | [crates.io](https://crates.io/crates/ldlt-arm-core) | [docs.rs](https://docs.rs/ldlt-arm-core) |
 | `ldlt-arm-devs` | 0.1.3 | [crates.io](https://crates.io/crates/ldlt-arm-devs) | [docs.rs](https://docs.rs/ldlt-arm-devs) |
 | `ldlt-arm9p` | 0.1.3 | [crates.io](https://crates.io/crates/ldlt-arm9p) | [docs.rs](https://docs.rs/ldlt-arm9p) |
+| `ldlt-arm-linux` | 0.1.0 | [crates.io](https://crates.io/crates/ldlt-arm-linux) | [docs.rs](https://docs.rs/ldlt-arm-linux) |
+| `ldlt-arm-linux-wasm` | 0.1.0 | [crates.io](https://crates.io/crates/ldlt-arm-linux-wasm) | [docs.rs](https://docs.rs/ldlt-arm-linux-wasm) |
+| `rbrix` | 0.1.1 | [crates.io](https://crates.io/crates/rbrix) | [docs.rs](https://docs.rs/rbrix) |
 
-Library names are `ldlt_arm_core`, `ldlt_arm_devs`, and `ldlt_arm9p`.
+Library names are `ldlt_arm_core`, `ldlt_arm_devs`, `ldlt_arm9p`,
+`ldlt_arm_linux`, and `ldlt_arm_linux_wasm`; `rbrix` is a binary.
 
 ## Build and test
 
@@ -88,11 +106,19 @@ Or directly:
 cargo package -p ldlt-arm-core --list && cargo package -p ldlt-arm-core
 cargo package -p ldlt-arm-devs --list && cargo package -p ldlt-arm-devs
 cargo package -p ldlt-arm9p --list && cargo package -p ldlt-arm9p
+cargo package -p ldlt-arm-linux --list && cargo package -p ldlt-arm-linux
+cargo package -p ldlt-arm-linux-wasm --list && cargo package -p ldlt-arm-linux-wasm
+cargo package -p rbrix --list && cargo package -p rbrix
 ```
 
-`ldlt-arm-devs` depends on the other two crates by both version and path, so
-the workspace builds locally while published manifests keep their crates.io
-semantics.
+`ldlt-arm-devs`, `ldlt-arm-linux`, `ldlt-arm-linux-wasm`, and `rbrix` depend on
+the other workspace crates by both version and path, so the workspace builds
+locally while published manifests keep their crates.io semantics.
+
+Publish in dependency order: `ldlt-arm-linux` must be on crates.io before
+`cargo package` can resolve it for `ldlt-arm-linux-wasm` and `rbrix`. Until then,
+those two packages need a local source overlay (or `--list`, which does not
+resolve dependencies).
 
 ## License
 
