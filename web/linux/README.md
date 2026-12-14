@@ -1,0 +1,109 @@
+# Linux on Lodolite Brix (wasm32)
+
+The browser console that boots Linux on the `ldlt-arm` A32 core: the
+`ldlt-arm-linux-wasm` cdylib owns the whole machine (128 MiB RAM, PL011,
+SP804, GIC-400, 9P share) and the Lodolite terminal; `linux.js` only loads
+assets, schedules `linux_run` slices, maps keys, and blits the framebuffer.
+
+Five kernel generations are bundled:
+
+| `?kernel=` | Kernel | Initramfs base | Boot method |
+| --- | --- | --- | --- |
+| `2.6` | 2.6.39.4 | `0x01000000` | ATAGS |
+| `3.19` (default) | 3.19.8 | `0x00800000` | DTB |
+| `4.19` | 4.19.325 | `0x01000000` | DTB |
+| `5.15` | 5.15.227 | `0x01000000` | DTB |
+| `6.19` | 6.19.14 | `0x01000000` | DTB |
+
+## Build the wasm module
+
+```sh
+sh web/linux/build.sh
+```
+
+This runs `cargo build -p ldlt-arm-linux-wasm --release --target
+wasm32-unknown-unknown` from the repository root and installs
+`target/wasm32-unknown-unknown/release/ldlt_arm_linux_wasm.wasm` as
+`web/linux/linux-machine.wasm`.
+
+`linux-machine.wasm` is **not committed** (see `.gitignore`); it is rebuilt
+from the workspace on every Pages deploy. Do not commit a stale prebuilt copy.
+
+## Serve locally
+
+```sh
+sh web/linux/serve.sh          # http://localhost:8000/linux/
+sh web/linux/serve.sh 9000     # custom port
+```
+
+Serve `web/` as the document root so the demo stays at `/linux/`;
+`linux.js` fetches `./linux-machine.wasm`, `./Image-*`, `./initramfs-*`,
+`./vexpress-*.dtb`, and `./share.bin` relative to that path.
+
+Equivalently, by hand:
+
+```sh
+python3 -m http.server 8000 --directory web
+```
+
+## Bundled assets
+
+| File | Notes |
+| --- | --- |
+| `index.html`, `linux.js`, `snapshot.js` | Demo UI, boot loop, IndexedDB snapshots |
+| `Image-*.gz` | gzip-compressed kernel `Image` files |
+| `initramfs-*.cpio.gz` | BusyBox 1.38.0 initramfs (gzip; 3.19 rejects LZO) |
+| `vexpress-brix-*.dtb` | Compiled board DTBs |
+| `share.bin` | Packed read-only 9P `/mnt/share` tree (see below) |
+| `linux-machine.wasm` | Built by `build.sh`; not committed |
+
+`linux.js` keeps an `ASSET_VERSION` cache-buster; bump it together with the
+`<script>` query in `index.html` when a kernel/initramfs/DTB/share changes.
+
+### share.bin
+
+`share.bin` is the prebuilt 9P archive mounted at `/mnt/share`. If it is
+absent, the module falls back to the built-in `DemoFs` (`README` and
+`hello.txt`), so the demo still boots. It is committed for parity with the
+retired demo and so the Pages build serves the same files. Repack it from a
+host directory when the guest share changes (see `misc/linux-3.19/README.md`).
+
+## Kernel/DTB/initramfs provenance
+
+The kernel assets are third-party GPL-2.0-only binaries; see
+[`THIRD_PARTY.md`](./THIRD_PARTY.md). Reproducible build scripts, container
+recipes, patch files, and `.dts.in` sources live in the repository's
+`misc/` directory:
+
+- [`misc/linux-2.6.39/`](../../misc/linux-2.6.39/README.md)
+- [`misc/linux-3.19/`](../../misc/linux-3.19/README.md)
+- [`misc/linux-4.19/`](../../misc/linux-4.19/README.md)
+- [`misc/linux-5.15/`](../../misc/linux-5.15/README.md)
+- [`misc/linux-6.19/`](../../misc/linux-6.19/README.md)
+
+Each `misc/linux-*/build.sh` builds in a pinned container and writes to
+`build/linux-*/`; copy the resulting `Image-*.gz`,
+`initramfs-*.cpio.gz`, and `vexpress-brix-*.dtb` here under the exact names
+`linux.js` expects.
+
+## Headless check
+
+```sh
+node scripts/linux-wasm-check.mjs --dir web/linux --kernel 3.19
+```
+
+Loads the built wasm, boots the selected kernel, waits for the BusyBox prompt,
+and runs a few shell checks. It uses `share.bin` when present and the built-in
+`DemoFs` otherwise, so it needs no guest rootfs build.
+
+## Deployment
+
+`.github/workflows/pages.yml` builds the wasm, checks the JavaScript, runs the
+headless gate, and publishes `web/` to GitHub Pages. The site root is the
+landing page; the console is at `/linux/`.
+
+## License
+
+The demo HTML/JS moved here is `MIT OR GPL-2.0-only` (see [`LICENSE`](./LICENSE)).
+The kernel, initramfs/BusyBox, and DTB assets are GPL-2.0-only third-party
+works and are **not** MIT-licensed.

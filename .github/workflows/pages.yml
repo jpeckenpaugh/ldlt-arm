@@ -1,0 +1,92 @@
+name: Pages
+
+on:
+  push:
+    branches: [main]
+    paths:
+      - "web/**"
+      - "scripts/linux-wasm-check.mjs"
+      - "misc/linux-*/**"
+      - "crates/ldlt-arm-linux-wasm/**"
+      - "crates/ldlt-arm-linux/**"
+      - "crates/ldlt-arm-core/**"
+      - "crates/ldlt-arm-devs/**"
+      - "crates/ldlt-arm9p/**"
+      - "Cargo.toml"
+      - "Cargo.lock"
+      - ".github/workflows/pages.yml"
+  pull_request:
+    paths:
+      - "web/**"
+      - "scripts/linux-wasm-check.mjs"
+      - "misc/linux-*/**"
+      - "crates/ldlt-arm-linux-wasm/**"
+      - "crates/ldlt-arm-linux/**"
+      - "crates/ldlt-arm-core/**"
+      - "crates/ldlt-arm-devs/**"
+      - "crates/ldlt-arm9p/**"
+      - "Cargo.toml"
+      - "Cargo.lock"
+      - ".github/workflows/pages.yml"
+  workflow_dispatch:
+
+permissions:
+  contents: read
+  pages: write
+  id-token: write
+
+concurrency:
+  group: pages
+  cancel-in-progress: false
+
+jobs:
+  build:
+    name: Build
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v5
+
+      - uses: dtolnay/rust-toolchain@stable
+        with:
+          targets: wasm32-unknown-unknown
+
+      - uses: Swatinem/rust-cache@v2
+
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 22
+
+      - name: Build wasm
+        run: sh web/linux/build.sh
+
+      - name: Check JavaScript
+        run: |
+          node --check web/linux/linux.js
+          node --check web/linux/snapshot.js
+          node --check scripts/linux-wasm-check.mjs
+
+      # The headless gate boots the built wasm and drives it to a BusyBox
+      # prompt. It needs no guest rootfs build: it loads web/linux/share.bin
+      # when present (committed) and otherwise falls back to the module's
+      # built-in DemoFs. Kernel blobs are the committed Image-*/initramfs-*/
+      # vexpress-brix-*.dtb files.
+      - name: Boot gate (Linux 3.19)
+        run: node scripts/linux-wasm-check.mjs --dir web/linux --kernel 3.19
+
+      - uses: actions/configure-pages@v5
+
+      - uses: actions/upload-pages-artifact@v3
+        with:
+          path: web
+
+  deploy:
+    name: Deploy
+    if: github.event_name != 'pull_request'
+    needs: build
+    runs-on: ubuntu-latest
+    environment:
+      name: github-pages
+      url: ${{ steps.deployment.outputs.page_url }}
+    steps:
+      - id: deployment
+        uses: actions/deploy-pages@v4
