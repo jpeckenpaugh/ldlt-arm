@@ -80,6 +80,19 @@ Install the wasm target if needed:
 rustup target add wasm32-unknown-unknown
 ```
 
+The wasm machine requires an 8 MiB stack: `lterm`'s `Terminal::resize` builds a
+full-size terminal grid on the stack, and the default ~1 MiB wasm stack traps in
+`Terminal::write_bytes` during boot. This workspace sets the link flag in
+[`.cargo/config.toml`](.cargo/config.toml):
+
+```toml
+[target.wasm32-unknown-unknown]
+rustflags = ["-C", "link-arg=-zstack-size=8388608"]
+```
+
+Downstream consumers of `ldlt-arm-linux-wasm` must set the same flag in their own
+`.cargo/config.toml`.
+
 Thin `make` wrappers:
 
 ```sh
