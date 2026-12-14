@@ -1,0 +1,27 @@
+[package]
+name = "ldlt-arm-core"
+version = "0.1.2"
+edition = "2021"
+rust-version = "1.70"
+license = "MIT OR GPL-2.0-only"
+description = "Deterministic no_std A32 CPU core with Bus/Host seams, CP15, and MMU"
+repository = "https://github.com/jpeckenpaugh/ldlt-arm"
+documentation = "https://docs.rs/ldlt-arm-core"
+readme = "README.md"
+keywords = ["arm", "emulator", "no_std", "cpu", "deterministic"]
+categories = ["no-std", "emulators", "hardware-support"]
+include = [
+    "src/**/*.rs",
+    "tests/**/*.rs",
+    "docs/**/*.md",
+    "README.md",
+    "LICENSE-MIT",
+    "LICENSE-GPL-2.0",
+    "CHANGELOG.md",
+]
+
+[lib]
+name = "ldlt_arm_core"
+path = "src/lib.rs"
+
+[dependencies]

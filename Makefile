@@ -1,0 +1,46 @@
+SHELL := /bin/sh
+CARGO ?= cargo
+
+.PHONY: help check fmt fmt-check clippy test build-wasm package package-list clean
+
+help:
+	@printf '%s\n' \
+	  '  make check        fmt check + clippy + tests' \
+	  '  make fmt          format all workspace sources' \
+	  '  make fmt-check    verify formatting' \
+	  '  make clippy       clippy with warnings denied' \
+	  '  make test         workspace tests' \
+	  '  make build-wasm   workspace build for wasm32-unknown-unknown' \
+	  '  make package-list list files for all three crates' \
+	  '  make package      package + verify all three crates' \
+	  '  make clean        remove build artifacts'
+
+check: fmt-check clippy test
+
+fmt:
+	$(CARGO) fmt --all
+
+fmt-check:
+	$(CARGO) fmt --all --check
+
+clippy:
+	$(CARGO) clippy --workspace --all-targets -- -D warnings
+
+test:
+	$(CARGO) test --workspace
+
+build-wasm:
+	$(CARGO) build --workspace --target wasm32-unknown-unknown
+
+package-list:
+	$(CARGO) package -p ldlt-arm-core --list
+	$(CARGO) package -p ldlt-arm-devs --list
+	$(CARGO) package -p ldlt-arm9p --list
+
+package:
+	$(CARGO) package -p ldlt-arm-core
+	$(CARGO) package -p ldlt-arm-devs
+	$(CARGO) package -p ldlt-arm9p
+
+clean:
+	$(CARGO) clean

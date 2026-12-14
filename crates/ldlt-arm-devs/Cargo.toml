@@ -1,0 +1,29 @@
+[package]
+name = "ldlt-arm-devs"
+version = "0.1.0"
+edition = "2021"
+rust-version = "1.70"
+license = "MIT OR GPL-2.0-only"
+description = "Deterministic no_std Versatile Express machine and devices for an A32 core"
+repository = "https://github.com/jpeckenpaugh/ldlt-arm"
+documentation = "https://docs.rs/ldlt-arm-devs"
+readme = "README.md"
+keywords = ["arm", "emulator", "devices", "no_std", "virtio"]
+categories = ["no-std", "emulators", "embedded"]
+include = [
+    "src/**/*.rs",
+    "tests/**/*.rs",
+    "docs/**/*.md",
+    "README.md",
+    "LICENSE-MIT",
+    "LICENSE-GPL-2.0",
+    "CHANGELOG.md",
+]
+
+[lib]
+name = "ldlt_arm_devs"
+path = "src/lib.rs"
+
+[dependencies]
+ldlt-arm-core = { version = "0.1.0", path = "../ldlt-arm-core" }
+ldlt-arm9p = { version = "0.1.0", path = "../ldlt-arm9p" }

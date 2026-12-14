@@ -1,0 +1,27 @@
+[package]
+name = "ldlt-arm9p"
+version = "0.1.0"
+edition = "2021"
+rust-version = "1.70"
+license = "MIT OR GPL-2.0-only"
+description = "Deterministic no_std 9P2000.u protocol engine with a synchronous HostFs seam"
+repository = "https://github.com/jpeckenpaugh/ldlt-arm"
+documentation = "https://docs.rs/ldlt-arm9p"
+readme = "README.md"
+keywords = ["9p", "filesystem", "no_std", "protocol", "deterministic"]
+categories = ["no-std", "filesystem", "network-programming"]
+include = [
+    "src/**/*.rs",
+    "tests/**/*.rs",
+    "docs/**/*.md",
+    "README.md",
+    "LICENSE-MIT",
+    "LICENSE-GPL-2.0",
+    "CHANGELOG.md",
+]
+
+[lib]
+name = "ldlt_arm9p"
+path = "src/lib.rs"
+
+[dependencies]
