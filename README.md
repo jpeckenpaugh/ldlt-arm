@@ -6,6 +6,8 @@ reusable Linux boot layer, its wasm32 build, and the native `rbrix` runner. The
 crates are usable independently, but together they model a small deterministic
 machine with explicit host seams instead of hidden globals, threads, or clocks.
 
+**Demo:** [Linux 2.6.39.4 through 6.19.14 on the A32 core (wasm32)](https://lok.livive.net/ldlt-arm/linux/).
+
 ## Layout
 
 ```text
@@ -106,38 +108,7 @@ make check        # fmt-check + clippy + test
 
 ## Packaging
 
-Verify what would be published for each crate, without publishing. The full
-`cargo package` check resolves registry dependencies, so it has a pre-publish and
-a post-publish form.
-
-### Pre-publish (current state)
-
-`ldlt-arm-linux-wasm` and `rbrix` depend on `ldlt-arm-linux 0.1.0`, which is not
-on crates.io yet. Full packaging of those two crates fails with
-`no matching package named ldlt-arm-linux`. The pre-publish target fully verifies
-the four resolvable crates and uses `--list` for the two dependents:
-
-```sh
-make package-pre-publish
-```
-
-Or directly:
-
-```sh
-cargo package -p ldlt-arm-core
-cargo package -p ldlt-arm-devs
-cargo package -p ldlt-arm9p
-cargo package -p ldlt-arm-linux
-cargo package -p ldlt-arm-linux-wasm --list
-cargo package -p rbrix --list
-```
-
-`make package-list` runs the `--list` form for all six crates.
-
-### Post-publish
-
-After `ldlt-arm-linux 0.1.0` is on crates.io, the dependent crates resolve and
-the full target verifies everything:
+Verify what would be published for each crate, without publishing:
 
 ```sh
 make package
@@ -150,14 +121,22 @@ cargo package -p ldlt-arm-core
 cargo package -p ldlt-arm-devs
 cargo package -p ldlt-arm9p
 cargo package -p ldlt-arm-linux
-cargo package -p ldlt-arm-linux-wasm
+cargo package -p ldlt-arm-linux-wasm --no-verify
 cargo package -p rbrix
 ```
+
+`ldlt-arm-linux-wasm` is a wasm-only `no_std` cdylib with its own panic handler
+and allocator. The host package verifier cannot link it, so it is packaged with
+`--no-verify`; the wasm32 build and the browser/headless boot gates are the
+authoritative checks for that crate. `make package-list` lists the packaged
+files for all six crates.
 
 `ldlt-arm-devs`, `ldlt-arm-linux`, `ldlt-arm-linux-wasm`, and `rbrix` depend on
 the other workspace crates by both version and path, so the workspace builds
 locally while published manifests keep their crates.io semantics. Publish in
 dependency order: `ldlt-arm-linux` first, then the wasm machine and `rbrix`.
+The wasm crate is published with `cargo publish --no-verify -p
+ldlt-arm-linux-wasm` for the same host-linker reason.
 
 ## License
 

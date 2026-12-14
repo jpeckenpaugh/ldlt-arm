@@ -36,6 +36,20 @@ Rebuild with each directory's `build.sh` (Docker, pinned Debian toolchain),
 then copy the outputs into `web/linux/` under the exact filenames `linux.js`
 expects. Kernel source trees and object/build output are not committed.
 
+### Source
+
+The corresponding upstream source is available from:
+
+- Linux kernels: <https://cdn.kernel.org/pub/linux/kernel/> (2.6.39.4, 3.19.8,
+  4.19.325, 5.15.227, 6.19.14)
+- BusyBox 1.38.0: <https://busybox.net/downloads/busybox-1.38.0.tar.bz2>
+- Board DT sources and kernel patches: `misc/linux-*/*.dts.in` and
+  `misc/linux-*/*.patch`
+
+The binaries here are build outputs of those sources using the recipes in this
+repository. If you redistribute them, keep this notice and the corresponding
+source/build recipe available.
+
 ## Not MIT
 
 The repository root `LICENSE` / crates' `MIT OR GPL-2.0-only` terms cover the

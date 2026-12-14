@@ -41,6 +41,20 @@ rustflags = ["-C", "link-arg=-zstack-size=8388608"]
 This workspace ships the same setting in `.cargo/config.toml`; the flag is
 mandatory for downstream builds that depend on this crate from crates.io.
 
+## Packaging
+
+This crate is a wasm-only `no_std` cdylib with its own panic handler and global
+allocator. The host `cargo package` verifier cannot link it, so package/publish
+with `--no-verify`:
+
+```sh
+cargo package -p ldlt-arm-linux-wasm --no-verify
+cargo publish --no-verify -p ldlt-arm-linux-wasm
+```
+
+The wasm32 build plus the browser/headless boot gates are the authoritative
+verification.
+
 ## ABI
 
 The exported names and `ABI_VERSION = 1` are unchanged from the original
