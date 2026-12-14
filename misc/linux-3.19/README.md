@@ -43,13 +43,13 @@ build/linux-3.19/build-info.txt
 
 ## Browser demo (wasm32)
 
-The same image boots in the browser: `rust/arm-linux-wasm` compiles the
+The same image boots in the browser: `crates/ldlt-arm-linux-wasm` compiles the
 `ldlt-arm-core` CPU, the `ldlt-arm-devs` VExpress machine, and `lterm` (the
 Lodolite terminal) into one wasm32 module. The guest's PL011 is wired straight
 into the terminal parser, and a 9P share backs `/mnt/share`.
 
 `make linux-wasm` packs the host `./share` directory into
-`web/linux/mnt/share.bin`; `linux.js` copies it into the module's read-only
+`web/linux/share.bin`; `linux.js` copies it into the module's read-only
 `ArchiveFs` before boot. The bundle is committed for the Pages deploy, so
 the browser sees the same files as the native boot. Without a bundle (or when
 `LINUX_WASM_SHARE=/nonexistent` skips it), the page falls back to the built-in
@@ -66,7 +66,7 @@ The deployable artifacts live in `web/linux/` (the kernel is shipped as
 `Image-3.19.8.gz` and unpacked in the browser). The game appliance links to the
 console from its app bar.
 
-The wasm build uses the published `ldlt-arm-core` 0.1.2, which includes the
+The wasm build uses the published `ldlt-arm-core` 0.1.3, which includes the
 ARMv7 ID-register and barrier fixes 3.19 needs.
 
 ## BusyBox 1.38.0
@@ -159,7 +159,7 @@ Starting from `vexpress_defconfig`, the builder changes:
 
 ## Required CPU-core fixes
 
-These are in the published `ldlt-arm-core` 0.1.2 (and in the sibling
+These are in the published `ldlt-arm-core` 0.1.3 (and in the sibling
 checkout used for development):
 
 1. **CP15 identification registers.** 3.19 reads `ID_ISAR3` (and can read the
@@ -193,8 +193,8 @@ though the machine has no NIC yet. The applet set lives in
 `busybox-1.38.0.config`; edit it and rerun `make linux-3.19-build`.
 
 Guest RAM is **64 MiB**: `memory@0` in the DTB, `RAM_SIZE` in
-`rust/rbrix/src/boot.rs`, and `RAM_SIZE`/`ARENA_SIZE` in
-`rust/arm-linux-wasm/src/lib.rs` must agree.
+`crates/rbrix/src/boot.rs`, and `RAM_SIZE`/`ARENA_SIZE` in
+`crates/ldlt-arm-linux-wasm/src/lib.rs` must agree.
 
 ## Notes
 
