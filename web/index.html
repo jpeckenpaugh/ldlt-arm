@@ -1,0 +1,80 @@
+<!doctype html>
+<html lang="en">
+  <head>
+    <meta charset="utf-8" />
+    <meta name="viewport" content="width=device-width, initial-scale=1" />
+    <title>ldlt-arm · Linux on Lodolite Brix</title>
+    <meta
+      name="description"
+      content="Linux 2.6.39.4 through 6.19.14 booting on the ldlt-arm A32 core compiled to wasm32, in the browser."
+    />
+    <link rel="icon" href="data:," />
+    <style>
+      :root {
+        color-scheme: dark;
+        --bg: #05070a;
+        --panel: #0b1016;
+        --line: #1a2530;
+        --text: #c7d3df;
+        --dim: #6f8195;
+        --accent: #63d6a4;
+      }
+      * { box-sizing: border-box; }
+      body {
+        margin: 0;
+        min-height: 100vh;
+        display: grid;
+        place-items: center;
+        padding: 24px;
+        background: radial-gradient(120% 90% at 50% 0%, #0c141c 0%, var(--bg) 60%);
+        color: var(--text);
+        font: 14px/1.5 ui-monospace, SFMono-Regular, Menlo, Consolas, monospace;
+      }
+      main {
+        width: min(100%, 560px);
+        border: 1px solid var(--line);
+        border-radius: 10px;
+        background: var(--panel);
+        padding: 28px;
+      }
+      h1 {
+        margin: 0 0 6px;
+        font-size: 18px;
+        font-weight: 600;
+        letter-spacing: 0.01em;
+      }
+      h1 span { color: var(--accent); }
+      p { margin: 0 0 18px; color: var(--dim); }
+      a.entry {
+        display: flex;
+        align-items: center;
+        justify-content: space-between;
+        gap: 12px;
+        padding: 14px 16px;
+        border: 1px solid var(--line);
+        border-radius: 8px;
+        color: var(--text);
+        text-decoration: none;
+      }
+      a.entry:hover, a.entry:focus-visible {
+        border-color: var(--accent);
+        outline: none;
+      }
+      a.entry small { display: block; color: var(--dim); font-size: 12px; }
+      a.entry .arrow { color: var(--accent); }
+    </style>
+  </head>
+  <body>
+    <main>
+      <h1><span>ldlt-arm</span> · Linux on Lodolite Brix</h1>
+      <p>Deterministic A32 core, Versatile Express machine, and 9P share, compiled to wasm32.</p>
+      <a class="entry" href="./linux/">
+        <span>
+          Open the Linux console
+          <small>2.6.39.4 · 3.19.8 · 4.19.325 · 5.15.227 · 6.19.14</small>
+        </span>
+        <span class="arrow" aria-hidden="true">→</span>
+      </a>
+    </main>
+  </body>
+</html>

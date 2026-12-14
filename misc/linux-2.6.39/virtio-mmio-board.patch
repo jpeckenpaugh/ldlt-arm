@@ -1,0 +1,42 @@
+--- a/arch/arm/mach-vexpress/v2m.c
++++ b/arch/arm/mach-vexpress/v2m.c
+@@ -306,8 +306,31 @@
+ 	&uart3_device,
+ 	&wdt_device,
+ 	&rtc_device,
++};
++
++
++/*
++ * brix: the host exposes a legacy virtio-mmio 9P device at 0x10015000.
++ * 2.6 has no virtio-mmio driver and no device tree, so register it here.
++ */
++static struct resource v2m_virtio_resources[] = {
++	{
++		.start	= 0x10015000,
++		.end	= 0x10015fff,
++		.flags	= IORESOURCE_MEM,
++	}, {
++		.start	= 47,
++		.end	= 47,
++		.flags	= IORESOURCE_IRQ,
++	},
+ };
+ 
++static struct platform_device v2m_virtio_device = {
++	.name		= "virtio-mmio",
++	.id		= -1,
++	.num_resources	= ARRAY_SIZE(v2m_virtio_resources),
++	.resource	= v2m_virtio_resources,
++};
+ 
+ static long v2m_osc_round(struct clk *clk, unsigned long rate)
+ {
+@@ -427,6 +450,7 @@
+ 	platform_device_register(&v2m_cf_device);
+ 	platform_device_register(&v2m_eth_device);
+ 	platform_device_register(&v2m_usb_device);
++	platform_device_register(&v2m_virtio_device);
+ 
+ 	for (i = 0; i < ARRAY_SIZE(v2m_amba_devs); i++)
+ 		amba_device_register(v2m_amba_devs[i], &iomem_resource);

@@ -1,0 +1,271 @@
+<!doctype html>
+<html lang="en">
+  <head>
+    <meta charset="utf-8" />
+    <meta name="viewport" content="width=device-width, initial-scale=1" />
+    <title>Linux on Lodolite Brix (wasm32)</title>
+    <meta
+      name="description"
+      content="Linux 2.6.39.4, 3.19.8, 4.19.325, 5.15.227, or 6.19.14 booting on Lodolite Brix (Rust Brix / rbrix), the Rust A32 core compiled to wasm32, with a Lodolite terminal attached to ttyAMA0."
+    />
+    <style>
+      :root {
+        color-scheme: dark;
+        --bg: #05070a;
+        --panel: #0b1016;
+        --line: #1a2530;
+        --text: #c7d3df;
+        --dim: #6f8195;
+        --accent: #63d6a4;
+      }
+      * { box-sizing: border-box; }
+      html, body {
+        margin: 0;
+        min-height: 100%;
+        background: radial-gradient(120% 90% at 50% 0%, #0c141c 0%, var(--bg) 60%);
+        color: var(--text);
+        font: 14px/1.4 ui-monospace, SFMono-Regular, Menlo, Consolas, monospace;
+      }
+      body {
+        display: flex;
+        flex-direction: column;
+        align-items: center;
+        gap: 14px;
+        padding: 18px;
+      }
+      header {
+        width: min(100%, 1040px);
+        display: flex;
+        align-items: baseline;
+        gap: 12px;
+        flex-wrap: wrap;
+      }
+      header a.back {
+        color: var(--dim);
+        text-decoration: none;
+        font-size: 12px;
+      }
+      header a.back:hover { color: var(--accent); }
+      h1 {
+        margin: 0;
+        font-size: 15px;
+        font-weight: 600;
+        letter-spacing: 0.02em;
+      }
+      h1 span { color: var(--accent); }
+      header .meta { color: var(--dim); font-size: 12px; }
+      header .spacer { flex: 1; }
+      button {
+        font: inherit;
+        font-size: 12px;
+        color: var(--text);
+        background: var(--panel);
+        border: 1px solid var(--line);
+        border-radius: 6px;
+        padding: 5px 10px;
+        cursor: pointer;
+      }
+      button:hover { border-color: #2b3b4b; }
+      label.control {
+        display: inline-flex;
+        align-items: center;
+        gap: 6px;
+        color: var(--dim);
+        font-size: 12px;
+      }
+      label.control select {
+        font: inherit;
+        font-size: 12px;
+        color: var(--text);
+        background: var(--panel);
+        border: 1px solid var(--line);
+        border-radius: 6px;
+        padding: 5px 8px;
+        cursor: pointer;
+      }
+      label.control select:hover { border-color: #2b3b4b; }
+      label.control.fit { gap: 4px; cursor: pointer; }
+      label.control.fit input { accent-color: var(--accent); }
+      #stage {
+        position: relative;
+        width: min(100%, 1040px);
+        background: #000;
+        border: 1px solid var(--line);
+        border-radius: 10px;
+        overflow: hidden;
+        box-shadow: 0 20px 70px rgb(0 0 0 / 55%);
+      }
+      #screen {
+        display: block;
+        width: 100%;
+        height: auto;
+        image-rendering: pixelated;
+        outline: none;
+        cursor: text;
+      }
+      #hint {
+        position: absolute;
+        left: 50%;
+        bottom: 12px;
+        transform: translateX(-50%);
+        padding: 6px 12px;
+        border-radius: 999px;
+        background: rgb(10 16 22 / 88%);
+        border: 1px solid var(--line);
+        color: var(--dim);
+        font-size: 12px;
+        pointer-events: none;
+        transition: opacity 220ms ease;
+      }
+      #hint.hidden { opacity: 0; }
+      footer {
+        width: min(100%, 1040px);
+        display: flex;
+        justify-content: space-between;
+        gap: 12px;
+        flex-wrap: wrap;
+        color: var(--dim);
+        font-size: 12px;
+      }
+      #status.ready { color: var(--accent); }
+      #fault { color: #f0686e; }
+
+      /* Invisible but focusable text field that summons the mobile soft
+         keyboard. Never display:none/visibility:hidden: those are not
+         focusable and iOS/Android will not open the keyboard. */
+      #terminal-input {
+        position: fixed;
+        left: 8px;
+        bottom: 8px;
+        width: 1px;
+        height: 1px;
+        margin: 0;
+        padding: 0;
+        border: 0;
+        outline: none;
+        opacity: 0;
+        background: transparent;
+        color: transparent;
+        caret-color: transparent;
+        font-size: 16px; /* prevents iOS zoom on focus */
+        pointer-events: none;
+      }
+      #keybar {
+        width: min(100%, 1040px);
+        display: flex;
+        flex-wrap: wrap;
+        align-items: center;
+        justify-content: center;
+        gap: 6px;
+      }
+      #keybar[hidden] { display: none; }
+      #keybar button {
+        min-width: 40px;
+        min-height: 32px;
+        padding: 4px 8px;
+        touch-action: manipulation;
+        user-select: none;
+        -webkit-user-select: none;
+        -webkit-touch-callout: none;
+      }
+      #keybar button[aria-pressed="true"],
+      #keys[aria-pressed="true"] {
+        border-color: var(--accent);
+        color: var(--accent);
+        background: #0f1c18;
+      }
+    </style>
+  </head>
+  <body>
+    <header>
+      <a class="back" href="../">← Lodolite Brix</a>
+      <h1>Linux <span id="version">3.19.8</span> on Lodolite Brix · wasm32</h1>
+      <span class="meta">Rust Brix (rbrix) · vexpress · ttyAMA0 · BusyBox 1.38.0</span>
+      <span class="spacer"></span>
+      <label class="control">Kernel
+        <select id="kernel" aria-label="Linux kernel version">
+          <option value="2.6">2.6.39.4</option>
+          <option value="3.19">3.19.8</option>
+          <option value="4.19">4.19.325</option>
+          <option value="5.15">5.15.227</option>
+          <option value="6.19">6.19.14</option>
+        </select>
+      </label>
+      <label class="control">Size
+        <select id="size" aria-label="Terminal size">
+          <option value="80x24">80×24</option>
+          <option value="100x30">100×30</option>
+          <option value="132x43">132×43</option>
+          <option value="60x40">60×40 portrait</option>
+          <option value="80x50">80×50 portrait</option>
+        </select>
+      </label>
+      <label class="control">RAM
+        <select id="ram" aria-label="Guest RAM size"></select>
+      </label>
+      <label class="control">Speed
+        <select id="speed" aria-label="Emulation speed">
+          <option value="responsive">Responsive</option>
+          <option value="balanced">Balanced</option>
+          <option value="turbo">Turbo</option>
+        </select>
+      </label>
+      <label class="control" title="Emulated guest clock; not host CPU frequency">Clock
+        <select id="clock" aria-label="Guest clock">
+          <option value="1">1 MHz</option>
+          <option value="2">2 MHz</option>
+          <option value="5">5 MHz</option>
+          <option value="10">10 MHz</option>
+        </select>
+      </label>
+      <label class="control fit" title="Run the boot with a large host frame budget; normal Speed returns at the shell prompt"><input type="checkbox" id="boot-turbo" checked /> Turbo boot</label>
+      <label class="control fit"><input type="checkbox" id="fit" /> Fit</label>
+      <button id="keys" type="button" aria-pressed="false" aria-controls="keybar">Keys</button>
+      <button id="sleep" type="button" title="Stop scheduling CPU slices but keep the machine in RAM">Sleep</button>
+      <button id="snapshot" type="button" title="Save the current guest state for fast restore">Snapshot</button>
+      <button id="clear-snapshot" type="button" title="Delete saved snapshots so Reboot cold-boots">Clear snapshot</button>
+      <button id="reload" type="button">Reboot</button>
+    </header>
+
+    <div id="stage">
+      <canvas id="screen" tabindex="0" aria-label="Linux serial console"></canvas>
+      <div id="hint">click the terminal, then type</div>
+    </div>
+
+    <input
+      id="terminal-input"
+      type="text"
+      tabindex="-1"
+      autocomplete="off"
+      autocapitalize="off"
+      autocorrect="off"
+      spellcheck="false"
+      inputmode="text"
+      enterkeyhint="send"
+      aria-label="Terminal input"
+    />
+
+    <div id="keybar" role="toolbar" aria-label="Terminal keys" hidden>
+      <button type="button" data-key="esc" aria-label="Escape">Esc</button>
+      <button type="button" data-key="tab" aria-label="Tab">Tab</button>
+      <button type="button" data-sticky="ctrl" aria-pressed="false">Ctrl</button>
+      <button type="button" data-sticky="alt" aria-pressed="false">Alt</button>
+      <button type="button" data-key="left" aria-label="Left arrow">←</button>
+      <button type="button" data-key="up" aria-label="Up arrow">↑</button>
+      <button type="button" data-key="down" aria-label="Down arrow">↓</button>
+      <button type="button" data-key="right" aria-label="Right arrow">→</button>
+      <button type="button" data-key="ctrl-c" aria-label="Control C">Ctrl-C</button>
+      <button type="button" data-key="ctrl-d" aria-label="Control D">Ctrl-D</button>
+      <button type="button" data-key="ctrl-z" aria-label="Control Z">Ctrl-Z</button>
+      <button type="button" data-action="paste" aria-label="Paste clipboard">Paste</button>
+    </div>
+
+    <footer>
+      <span id="status" role="status">loading machine…</span>
+      <span id="fault"></span>
+      <span id="perf"></span>
+    </footer>
+
+    <script type="module" src="./linux.js?v=20261213l"></script>
+  </body>
+</html>
