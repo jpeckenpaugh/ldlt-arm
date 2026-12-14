@@ -1,0 +1,8 @@
+# The Linux console can resize its lterm grid up to 132x50. `Terminal::resize`
+# builds a full-size scratch grid on the stack; the default wasm stack is too
+# small for that plus the boot frames. Give the wasm machines 8 MiB.
+#
+# Provenance: copied from arm-rs-livive-net commit 727229c
+# (.cargo/config.toml) when the wasm machine moved into ldlt-arm.
+[target.wasm32-unknown-unknown]
+rustflags = ["-C", "link-arg=-zstack-size=8388608"]
