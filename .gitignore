@@ -1,6 +1,7 @@
 /target
 **/target
 /web/linux/linux-machine.wasm
+/web/linux/share.bin
 .DS_Store
 *.swp
 *.swo

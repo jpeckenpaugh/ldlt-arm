@@ -66,11 +66,12 @@ jobs:
           node --check scripts/linux-wasm-check.mjs
 
       # The headless gate boots the built wasm and drives it to a BusyBox
-      # prompt. It needs no guest rootfs build: it loads web/linux/share.bin
-      # when present (committed) and otherwise falls back to the module's
-      # built-in DemoFs. Kernel blobs are the committed Image-*/initramfs-*/
-      # vexpress-brix-*.dtb files. Run every bundled kernel so PRs catch
-      # regressions anywhere; `set -e` aborts on the first failing kernel.
+      # prompt. It needs no guest rootfs build: share.bin is optional and not
+      # committed, so the gate normally uses the module's built-in DemoFs (a
+      # local share.bin is loaded when present). Kernel blobs are the committed
+      # Image-*, initramfs-*, and vexpress-brix-*.dtb files. Run every bundled
+      # kernel so PRs catch regressions anywhere; `set -e` aborts on the first
+      # failing kernel.
       - name: Boot gates (all kernels)
         run: |
           set -e

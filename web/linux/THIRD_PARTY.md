@@ -13,7 +13,11 @@ licenses.
 | `Image-6.19.14.gz` | Linux 6.19.14 (ARM vexpress) | GPL-2.0-only |
 | `initramfs-*.cpio.gz` | BusyBox 1.38.0 + stock vexpress rootfs | GPL-2.0-only (BusyBox; other rootfs files retain their own licenses) |
 | `vexpress-brix-*.dtb` | Generated from `misc/linux-*/*.dts.in` | GPL-2.0-only (kernel-derived) |
-| `share.bin` | Packed guest `/mnt/share` (includes Midnight Commander binaries) | Mixed; GPL-2.0-only for the GPL components |
+| `share.bin` (optional, not committed) | Locally packed guest `/mnt/share` (may include Midnight Commander binaries) | Mixed; GPL-2.0-only for the GPL components |
+
+`share.bin` is **not distributed with this repository**: it is optional, ignored
+by git, and generated locally when a guest share is wanted. It is listed here
+only to record the provenance of that local archive.
 
 ## Provenance
 
