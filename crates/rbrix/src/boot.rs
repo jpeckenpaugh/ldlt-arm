@@ -82,6 +82,8 @@ pub struct BootOptions {
     /// Stop as soon as the guest prints `~ #`. Off by default so scripted gates
     /// can opt in.
     pub stop_at_shell: bool,
+    /// Guest RAM size in MiB (defaults to 64 MiB).
+    pub ram_mb: usize,
 }
 
 struct BlobSpec {
@@ -158,14 +160,14 @@ pub fn run(opts: &BootOptions) -> u8 {
                     host.root().display(),
                     opts.tag
                 );
-                Runner::with_9p(profile, RAM_SIZE, Box::new(host), opts.tag.as_bytes())
+                Runner::with_9p(profile, opts.ram_mb * 1024 * 1024, Box::new(host), opts.tag.as_bytes())
             }
             Err(err) => {
                 eprintln!("rbrix: cannot open 9p share {}: {}", dir.display(), err);
                 return EXIT_ERROR;
             }
         },
-        None => Runner::new(profile, RAM_SIZE),
+        None => Runner::new(profile, opts.ram_mb * 1024 * 1024),
     };
 
     let initramfs_base = opts.initramfs_base.unwrap_or(profile.initramfs_base);

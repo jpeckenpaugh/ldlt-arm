@@ -82,6 +82,15 @@ scripts/config --enable RD_LZO
 # Reduce boot-time nondeterminism.
 scripts/config --disable CC_STACKPROTECTOR
 scripts/config --disable RANDOMIZE_BASE
+# Android Binder IPC + Ashmem
+scripts/config --enable ANDROID
+scripts/config --enable ANDROID_BINDER_IPC
+scripts/config --enable STAGING
+scripts/config --enable ASHMEM
+scripts/config --enable ANDROID_LOGGER
+# Simple framebuffer (/dev/fb0)
+scripts/config --enable FB
+scripts/config --enable FB_SIMPLE
 
 echo "==> olddefconfig"
 make ARCH=arm CROSS_COMPILE="$CROSS" olddefconfig

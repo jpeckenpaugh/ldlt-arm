@@ -823,6 +823,7 @@ fn main() -> ExitCode {
     let mut baremetal: Option<PathBuf> = None;
     let mut input: Option<PathBuf> = None;
     let mut max_steps: Option<u64> = None;
+    let mut ram_mb: usize = 64;
     let mut trace_pc: Option<u64> = None;
     let mut realtime = false;
     let mut trace_irq = false;
@@ -901,6 +902,13 @@ fn main() -> ExitCode {
                     return ExitCode::from(EXIT_ERROR);
                 }
             },
+            "--mem" => match args.next().and_then(|value| value.parse::<usize>().ok()) {
+                Some(value) if value > 0 => ram_mb = value,
+                _ => {
+                    eprintln!("rbrix: --mem needs a positive integer (MiB)");
+                    return ExitCode::from(EXIT_ERROR);
+                }
+            },
             "--trace-pc" => {
                 let mut stride = boot::DEFAULT_TRACE_PC_STRIDE;
                 if let Some(next) = args.peek() {
@@ -972,6 +980,7 @@ fn main() -> ExitCode {
             share,
             tag,
             stop_at_shell,
+            ram_mb,
         };
         return ExitCode::from(boot::run(&options));
     }

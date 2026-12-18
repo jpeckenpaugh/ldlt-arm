@@ -48,6 +48,10 @@ pub const TIMER_BASE: u32 = 0x1001_1000;
 pub const VIRTIO_BASE: u32 = 0x1001_5000;
 /// GIC base (CPU interface at +0x100, distributor at +0x1000).
 pub const GIC_BASE: u32 = 0x1e00_0000;
+/// Simple-framebuffer base address (320x480 RGB565, 307,200 bytes).
+pub const FB_BASE: u32 = 0x1800_0000;
+/// Simple-framebuffer size in bytes (320 * 480 * 2).
+pub const FB_SIZE: usize = 320 * 480 * 2;
 
 /// UART0 interrupt id.
 pub const UART0_IRQ: u32 = 37;
@@ -67,6 +71,7 @@ enum Region {
 /// The complete machine: RAM + all devices.
 pub struct Machine {
     ram: Ram,
+    fb: Ram,
     sysreg: SysRegs,
     sysctl: SysCtrl,
     uart: Uart,
@@ -83,6 +88,7 @@ impl Machine {
     pub fn new(ram_size: usize) -> Self {
         Self {
             ram: Ram::new(ram_size),
+            fb: Ram::new(FB_SIZE),
             sysreg: SysRegs::new(),
             sysctl: SysCtrl::new(),
             uart: Uart::new(),
@@ -180,6 +186,11 @@ impl Machine {
     /// Borrow RAM.
     pub fn ram(&self) -> &Ram {
         &self.ram
+    }
+
+    /// Borrow the framebuffer RAM.
+    pub fn fb(&self) -> &Ram {
+        &self.fb
     }
 
     /// Mutably borrow RAM.
@@ -289,9 +300,21 @@ impl Machine {
         }
     }
 
+    #[inline]
+    fn fb_offset(addr: u32) -> Option<u32> {
+        if addr >= FB_BASE && addr < FB_BASE + FB_SIZE as u32 {
+            Some(addr - FB_BASE)
+        } else {
+            None
+        }
+    }
+
     fn read8(&mut self, addr: u32) -> Result<u8, Trap> {
         if (addr as usize) < self.ram.len() {
             return self.ram.read_u8(addr);
+        }
+        if let Some(off) = Self::fb_offset(addr) {
+            return self.fb.read_u8(off);
         }
         if let Some((region, offset)) = Self::decode(addr) {
             let word = self.mmio_read(region, offset & !3);
@@ -303,6 +326,9 @@ impl Machine {
     fn write8(&mut self, addr: u32, value: u8) -> Result<(), Trap> {
         if (addr as usize) < self.ram.len() {
             return self.ram.write_u8(addr, value);
+        }
+        if let Some(off) = Self::fb_offset(addr) {
+            return self.fb.write_u8(off, value);
         }
         if let Some((region, offset)) = Self::decode(addr) {
             let aligned = offset & !3;
@@ -323,6 +349,9 @@ impl Machine {
         if (addr as usize) < self.ram.len() {
             return self.ram.read_u16(addr);
         }
+        if let Some(off) = Self::fb_offset(addr) {
+            return self.fb.read_u16(off);
+        }
         if addr & 1 != 0 {
             return Err(Trap::Unaligned);
         }
@@ -336,6 +365,9 @@ impl Machine {
     fn write16(&mut self, addr: u32, value: u16) -> Result<(), Trap> {
         if (addr as usize) < self.ram.len() {
             return self.ram.write_u16(addr, value);
+        }
+        if let Some(off) = Self::fb_offset(addr) {
+            return self.fb.write_u16(off, value);
         }
         if addr & 1 != 0 {
             return Err(Trap::Unaligned);
@@ -359,6 +391,9 @@ impl Machine {
         if (addr as usize) < self.ram.len() {
             return self.ram.read_u32(addr);
         }
+        if let Some(off) = Self::fb_offset(addr) {
+            return self.fb.read_u32(off);
+        }
         if addr & 3 == 0 {
             if let Some((region, offset)) = Self::decode(addr) {
                 return Ok(self.mmio_read(region, offset));
@@ -375,6 +410,9 @@ impl Machine {
     fn write32(&mut self, addr: u32, value: u32) -> Result<(), Trap> {
         if (addr as usize) < self.ram.len() {
             return self.ram.write_u32(addr, value);
+        }
+        if let Some(off) = Self::fb_offset(addr) {
+            return self.fb.write_u32(off, value);
         }
         if addr & 3 == 0 {
             if let Some((region, offset)) = Self::decode(addr) {
