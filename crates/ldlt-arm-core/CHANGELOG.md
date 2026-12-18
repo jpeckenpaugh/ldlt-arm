@@ -1,5 +1,12 @@
 # Changelog
 
+## Unreleased
+
+- Added the ARMv6 signed most-significant-word multiply family
+  (`SMMUL`/`SMMULR`, `SMMLA`/`SMMLAR`, `SMMLS`/`SMMLSR`). Rust's ARMv6 float
+  formatting emits `smmul` for constant division, which previously trapped as
+  undefined in the Linux guest.
+
 ## 0.1.3 — 2026-12-14
 
 - Repository moved to https://github.com/jpeckenpaugh/ldlt-arm.

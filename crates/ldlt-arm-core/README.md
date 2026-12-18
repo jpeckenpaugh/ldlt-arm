@@ -49,8 +49,9 @@ panics.
 
 ## Surface
 
-- A32 data processing, shifts, multiplies, bitfield/extend operations, loads and
-  stores, block transfers, branches, and `SVC`.
+- A32 data processing, shifts, multiplies (including signed dual multiplies
+  and the `SMMUL`/`SMMLA`/`SMMLS` family), bitfield/extend operations, loads
+  and stores, block transfers, branches, and `SVC`.
 - CPSR/SPSR, mode switching, IRQ/FIQ/exception delivery.
 - `Bus` and `Host` seams; `Memory<N>` for tests and small harnesses.
 - CP15 register file and section/page translation through `MmuFault`.
@@ -71,7 +72,7 @@ cargo clippy --all-targets -- -D warnings
 cargo build --target wasm32-unknown-unknown
 ```
 
-51 unit tests cover decode/execute, flags, modes, exceptions, and the step loop.
+52 unit tests cover decode/execute, flags, modes, exceptions, and the step loop.
 18 integration tests cover MMU translation and faults.
 
 ## Lineage

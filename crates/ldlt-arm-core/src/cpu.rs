@@ -207,6 +207,8 @@ pub enum Op {
     Smlsd,
     Smlald,
     Smlsld,
+    Smmla,
+    Smmls,
     Sel,
     Rbit,
     Pld,
@@ -312,6 +314,8 @@ impl Op {
             Op::Smlsd => "smlsd",
             Op::Smlald => "smlald",
             Op::Smlsld => "smlsld",
+            Op::Smmla => "smmla",
+            Op::Smmls => "smmls",
             Op::Sel => "sel",
             Op::Rbit => "rbit",
             Op::Pld => "pld",
@@ -1113,6 +1117,15 @@ impl Cpu {
         if inst & 0x0ff0_0f30 == 0x06e0_0f30 {
             return Ok(Op::Usat16);
         }
+        // Signed most-significant-word multiply / multiply-accumulate /
+        // multiply-subtract: bits[27:20] = 01110101, bits[7:4] selects
+        // accumulate (1/3 with round bit 5) or subtract (D/F).
+        if inst & 0x0ff0_00d0 == 0x0750_0010 {
+            return Ok(Op::Smmla);
+        }
+        if inst & 0x0ff0_00d0 == 0x0750_00d0 {
+            return Ok(Op::Smmls);
+        }
         // Signed dual multiplies: bits[27:23] = 01110.
         if inst & 0x0ff0_00f0 == 0x0700_0010 {
             return Ok(Op::Smlad);
@@ -1217,6 +1230,7 @@ impl Cpu {
             Op::Ssat | Op::Usat => self.exec_sat(inst, op),
             Op::Ssat16 | Op::Usat16 => self.exec_sat16(inst, op),
             Op::Smlad | Op::Smlsd | Op::Smlald | Op::Smlsld => self.exec_smlad(inst, op),
+            Op::Smmla | Op::Smmls => self.exec_smml(inst, op),
             Op::Sel => self.exec_sel(inst),
             Op::Rbit => {
                 let rd = ((inst >> 12) & 0xf) as usize;
@@ -1849,6 +1863,33 @@ impl Cpu {
                 self.regs[ra] = result as u32;
             }
         }
+    }
+
+    fn exec_smml(&mut self, inst: u32, op: Op) {
+        let rd = ((inst >> 16) & 0xf) as usize;
+        let ra = ((inst >> 12) & 0xf) as usize;
+        let rm = ((inst >> 8) & 0xf) as usize;
+        let rn = (inst & 0xf) as usize;
+        let rounded = inst & 0x20 != 0;
+        let n = i64::from(self.read_reg(rn) as i32);
+        let m = i64::from(self.read_reg(rm) as i32);
+        let product = n.wrapping_mul(m);
+        // Ra == PC encodes the no-addend aliases SMMUL/SMMULR and the
+        // corresponding SMMLS forms.
+        let accumulator = if ra == 15 {
+            0i64
+        } else {
+            ((u64::from(self.read_reg(ra))) << 32) as i64
+        };
+        let mut value = if op == Op::Smmla {
+            accumulator.wrapping_add(product)
+        } else {
+            accumulator.wrapping_sub(product)
+        };
+        if rounded {
+            value = value.wrapping_add(0x8000_0000);
+        }
+        self.regs[rd] = (value >> 32) as u32;
     }
 
     fn exec_sel(&mut self, inst: u32) {
@@ -3122,6 +3163,40 @@ mod tests {
             0x13,
         );
         assert_eq!(cpu.regs[0], 0x8000_0000);
+    }
+
+    #[test]
+    fn smmul_family_and_rounding() {
+        // SMMUL r0, r1, r2 = 0xe750_f211.
+        let (cpu, _) = run(
+            &[0xe750_f211],
+            1,
+            &[(1, 0x4000_0000), (2, 0x4000_0000)],
+            0x13,
+        );
+        assert_eq!(cpu.regs[0], 0x1000_0000);
+
+        // SMMULR r0, r1, r2 = 0xe750_f231: (-1 * 2 + 0x80000000) >> 32 = 0.
+        let (cpu, _) = run(&[0xe750_f231], 1, &[(1, 0xffff_ffff), (2, 2)], 0x13);
+        assert_eq!(cpu.regs[0], 0);
+
+        // SMMLA r2, r0, r3, r4 = 0xe752_4310: 1 + high32(2^30 * 2^30).
+        let (cpu, _) = run(
+            &[0xe752_4310],
+            1,
+            &[(0, 0x4000_0000), (3, 0x4000_0000), (4, 1)],
+            0x13,
+        );
+        assert_eq!(cpu.regs[2], 0x1000_0001);
+
+        // SMMLS r2, r0, r3, r4 = 0xe752_43d0: 1 - high32(2^30 * 2^30).
+        let (cpu, _) = run(
+            &[0xe752_43d0],
+            1,
+            &[(0, 0x4000_0000), (3, 0x4000_0000), (4, 1)],
+            0x13,
+        );
+        assert_eq!(cpu.regs[2], 0xf000_0001);
     }
 
     #[test]

@@ -11,14 +11,15 @@ licenses.
 | `Image-4.19.325.gz` | Linux 4.19.325 (ARM vexpress) | GPL-2.0-only |
 | `Image-5.15.227.gz` | Linux 5.15.227 (ARM vexpress) | GPL-2.0-only |
 | `Image-6.19.14.gz` | Linux 6.19.14 (ARM vexpress) | GPL-2.0-only |
-| `initramfs-*.cpio.gz` | BusyBox 1.38.0 + stock vexpress rootfs | GPL-2.0-only (BusyBox; other rootfs files retain their own licenses) |
+| `initramfs-*.cpio.gz`, `initramfs-*-generic.cpio.gz` | BusyBox 1.38.0 + stock vexpress rootfs (Brix and generic variants) | GPL-2.0-only (BusyBox; other rootfs files retain their own licenses) |
 | `vexpress-brix-*.dtb` | Generated from `misc/linux-*/*.dts.in` | GPL-2.0-only (kernel-derived) |
 | `share.bin` | Packed guest `/mnt/share` (includes `game-appliance`, `umpire-*`, and Midnight Commander binaries) | Mixed; GPL-2.0-only for the GPL components |
 
 ## Provenance
 
 The kernel `Image` files, initramfs archives, and DTBs were built for the
-Lodolite Brix / Rust Brix Versatile Express model. The reproducible build
+Brix on Linux experiment (a subset/build of Lodolite Brix) on the Lodolite ARM
+Versatile Express model. The reproducible build
 scripts, pinned container recipes, kernel patches, BusyBox config, and DT
 sources (`.dts.in`) are kept under:
 

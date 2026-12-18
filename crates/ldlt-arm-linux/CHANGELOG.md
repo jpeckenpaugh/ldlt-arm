@@ -1,5 +1,10 @@
 # Changelog
 
+## Unreleased
+
+- `Runner` now owns the `ldlt-arm-devs` Brix virtual GPU display window and
+  exposes reset/borrow accessors for the wasm host ABI.
+
 ## 0.1.0 — 2026-12-14
 
 - Extracted the reusable Linux boot layer from `arm-rs-livive-net` commit

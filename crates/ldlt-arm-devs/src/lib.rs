@@ -25,6 +25,7 @@
 
 extern crate alloc;
 
+pub mod brix_gpu;
 pub mod gic;
 pub mod machine;
 pub mod ram;
@@ -37,6 +38,7 @@ pub mod virtio9p;
 #[cfg(test)]
 extern crate std;
 
+pub use brix_gpu::BrixGpu;
 pub use gic::Gic;
 pub use machine::Machine;
 pub use ram::Ram;

@@ -1,4 +1,11 @@
-# Linux 4.19 for Lodolite Brix (Rust Brix)
+# Linux 4.19 for Brix on Linux (Lodolite ARM)
+
+> Part of the **Brix on Linux** experiment — a subset/build of
+> [Lodolite Brix](https://brix.lodolite.studio/), not a replacement for it. The
+> full Lodolite Brix web appliance, including its 2p and 4p gaming scenarios,
+> lives at <https://brix.lodolite.studio/>. The stock initramfs produced by this
+> build is the **generic** BusyBox variant; `scripts/pack-brix-initramfs.sh`
+> derives the Brix-on-Linux variant stored in `web/linux/initramfs-*.cpio.gz`.
 
 4.19 is the next LTS after 3.19 and the same Versatile Express A9 board. It
 boots on `ldlt-arm-core` + `ldlt-arm-devs` with the same 64 MiB guest and the
@@ -33,7 +40,7 @@ declares `linux,initrd-start/end` accordingly.
 
 ## Kernel config
 
-`vexpress_defconfig` plus the Lodolite Brix overrides:
+`vexpress_defconfig` plus the Brix on Linux kernel overrides:
 
 - `SMP=n`, `NR_CPUS=1`, `VMSPLIT_3G`, `ARM_LPAE=n`, `THUMB2_KERNEL=n`
 - `VFP=n`, `NEON=n`, `CPU_IDLE=n`, `OABI_COMPAT=y`, `FPE_NWFPE=y`

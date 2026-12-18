@@ -1,5 +1,11 @@
 # Changelog
 
+## Unreleased
+
+- Add the memory-mapped Brix virtual GPU display window (`0x10020000`): a
+  static 800x600 RGBA8888 VRAM surface, guest commit sequence, and bounded
+  host-to-guest input ring for the JS hypervisor canvas bridge.
+
 ## 0.1.3 — 2026-12-14
 
 - Repository moved to https://github.com/jpeckenpaugh/ldlt-arm.

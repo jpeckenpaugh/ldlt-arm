@@ -1,7 +1,14 @@
-# Linux 3.19.8 for Lodolite Brix (Rust Brix)
+# Linux 3.19.8 for Brix on Linux (Lodolite ARM)
 
-3.19.8 is the last 3.x kernel. It is a low-risk step between the stock
-Brix Linux image and a 4.x kernel:
+> Part of the **Brix on Linux** experiment — a subset/build of
+> [Lodolite Brix](https://brix.lodolite.studio/), not a replacement for it. The
+> full Lodolite Brix web appliance, including its 2p and 4p gaming scenarios,
+> lives at <https://brix.lodolite.studio/>. The stock initramfs produced by this
+> build is the **generic** BusyBox variant; `scripts/pack-brix-initramfs.sh`
+> derives the Brix-on-Linux variant stored in `web/linux/initramfs-*.cpio.gz`.
+
+3.19.8 is the last 3.x kernel. It is a low-risk step between the stock Linux
+image and a 4.x kernel:
 
 - it still has `OABI_COMPAT` + `FPE_NWFPE` for the existing FPA initramfs,
 - `ARCH_VEXPRESS` selects `ARM_TIMER_SP804` (no arch-timer model needed),
@@ -43,28 +50,32 @@ build/linux-3.19/build-info.txt
 
 ## Browser demo (wasm32)
 
-The same image boots in the browser: `crates/ldlt-arm-linux-wasm` compiles the
-`ldlt-arm-core` CPU, the `ldlt-arm-devs` VExpress machine, and `lterm` (the
-Lodolite terminal) into one wasm32 module. The guest's PL011 is wired straight
-into the terminal parser, and a 9P share backs `/mnt/share`.
+The same kernel boots in the browser through `ldlt-arm`'s wasm32 machine:
+`crates/ldlt-arm-linux-wasm` compiles the `ldlt-arm-core` CPU, the
+`ldlt-arm-devs` VExpress machine, and `lterm` (the Lodolite terminal) into one
+wasm32 module. The guest's PL011 is wired straight into the terminal parser,
+and the committed `web/linux/share.bin` archive backs `/mnt/share`.
 
-`make linux-wasm` packs the host `./share` directory into
-`web/linux/share.bin`; `linux.js` copies it into the module's read-only
-`ArchiveFs` before boot. The bundle is committed for the Pages deploy, so
-the browser sees the same files as the native boot. Without a bundle (or when
-`LINUX_WASM_SHARE=/nonexistent` skips it), the page falls back to the built-in
-`DemoFs` (`README`, `hello.txt`). Use `LINUX_WASM_SHARE=DIR` to pack a
-different directory.
+The console exposes both build variants:
+
+- `?variant=brix` (default): Brix on Linux, with the subset Brix Desktop on the
+  virtual GPU and the Lodolite System Manager on `ttyAMA0`;
+- `?variant=generic`: the original BusyBox-only initramfs, with no Brix Desktop
+  or System Manager auto-starting.
 
 ```sh
-make linux-wasm          # build the module + refresh web/linux/ artifacts + share.bin
-make linux-wasm-check    # headless Node gate (loads share.bin when present)
-make linux-wasm-serve    # http://localhost:8080/linux/ (LINUX_WASM_PORT overrides)
+sh web/linux/build.sh
+node scripts/linux-wasm-check.mjs --dir web/linux --variant brix --kernel 3.19
+node scripts/linux-wasm-check.mjs --dir web/linux --variant generic --kernel 3.19
+sh web/linux/serve.sh
 ```
 
-The deployable artifacts live in `web/linux/` (the kernel is shipped as
-`Image-3.19.8.gz` and unpacked in the browser). The game appliance links to the
-console from its app bar.
+The deployable assets live in `web/linux/` (the kernel is shipped as
+`Image-3.19.8.gz` and unpacked in the browser). `scripts/pack-brix-initramfs.sh`
+packs the Brix-on-Linux initramfs; `misc/lodolite-loader/update-share.py`
+replaces the System Manager binary inside `share.bin`. See
+[`web/linux/README.md`](../../web/linux/README.md) for the full asset/device
+documentation and deployment gates.
 
 The wasm build uses the published `ldlt-arm-core` 0.1.3, which includes the
 ARMv7 ID-register and barrier fixes 3.19 needs.

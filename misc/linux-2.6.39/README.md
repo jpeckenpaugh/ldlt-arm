@@ -1,4 +1,11 @@
-# Linux 2.6.39.4 on Lodolite Brix (Rust Brix)
+# Linux 2.6.39.4 for Brix on Linux (Lodolite ARM)
+
+> Part of the **Brix on Linux** experiment — a subset/build of
+> [Lodolite Brix](https://brix.lodolite.studio/), not a replacement for it. The
+> full Lodolite Brix web appliance, including its 2p and 4p gaming scenarios,
+> lives at <https://brix.lodolite.studio/>. The stock initramfs produced by this
+> build is the **generic** BusyBox variant; `scripts/pack-brix-initramfs.sh`
+> derives the Brix-on-Linux variant stored in `web/linux/initramfs-*.cpio.gz`.
 
 2.6.39.4 is the last 2.6 kernel. It predates device tree and VExpress's
 `ARCH_VEXPRESS` DT support: the board is `arch/arm/mach-vexpress/v2m.c`

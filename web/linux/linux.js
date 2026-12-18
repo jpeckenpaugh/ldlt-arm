@@ -1,5 +1,6 @@
-// Linux (2.6.39.4, 3.19.8, 4.19.325, 5.15.227, or 6.19.14) on Lodolite Brix
-// (Rust Brix / rbrix), the Rust A32 core compiled to wasm32.
+// Brix on Linux — the experimental subset/build of Lodolite Brix
+// (https://brix.lodolite.studio/) that boots Linux 2.6.39.4 through 6.19.14
+// on the ldlt-arm A32 core compiled to wasm32.
 //
 // The wasm module owns the whole machine (128 MiB machine, PL011, SP804, GIC) and
 // the Lodolite terminal. This file only:
@@ -21,6 +22,7 @@ const KERNELS = {
     label: "2.6.39.4",
     image: "Image-2.6.39.4.gz",
     initramfs: "initramfs-2.6.39.4.cpio.gz",
+    initramfsGeneric: "initramfs-2.6.39.4-generic.cpio.gz",
     initramfsBase: 0x01000000,
     mode: "atags",
   },
@@ -29,6 +31,7 @@ const KERNELS = {
     image: "Image-3.19.8.gz",
     dtb: "vexpress-brix-3.19.dtb",
     initramfs: "initramfs-3.19.8.cpio.gz",
+    initramfsGeneric: "initramfs-3.19.8-generic.cpio.gz",
     initramfsBase: 0x00800000,
   },
   "4.19": {
@@ -36,6 +39,7 @@ const KERNELS = {
     image: "Image-4.19.325.gz",
     dtb: "vexpress-brix-4.19.dtb",
     initramfs: "initramfs-4.19.325.cpio.gz",
+    initramfsGeneric: "initramfs-4.19.325-generic.cpio.gz",
     initramfsBase: 0x01000000,
   },
   "5.15": {
@@ -43,6 +47,7 @@ const KERNELS = {
     image: "Image-5.15.227.gz",
     dtb: "vexpress-brix-5.15.dtb",
     initramfs: "initramfs-5.15.227.cpio.gz",
+    initramfsGeneric: "initramfs-5.15.227-generic.cpio.gz",
     initramfsBase: 0x01000000,
   },
   "6.19": {
@@ -50,6 +55,7 @@ const KERNELS = {
     image: "Image-6.19.14.gz",
     dtb: "vexpress-brix-6.19.dtb",
     initramfs: "initramfs-6.19.14.cpio.gz",
+    initramfsGeneric: "initramfs-6.19.14-generic.cpio.gz",
     initramfsBase: 0x01000000,
   },
 };
@@ -60,22 +66,45 @@ const requestedKernel = new URLSearchParams(location.search).get("kernel");
 const KERNEL_KEY = hasKernel(requestedKernel) ? requestedKernel : DEFAULT_KERNEL;
 const KERNEL = KERNELS[KERNEL_KEY];
 
+// `?variant=brix` boots the Brix Desktop + Lodolite System Manager initramfs;
+// `?variant=generic` boots the original BusyBox-only initramfs with neither
+// daemon auto-starting. Brix is the default for bare /linux/ links.
+const VARIANTS = {
+  brix: {
+    label: "Brix on Linux · Brix Desktop + Lodolite System Manager",
+    short: "Brix on Linux",
+    initramfs: (kernel) => kernel.initramfs,
+  },
+  generic: {
+    label: "Generic Linux (BusyBox shell)",
+    short: "Generic Linux",
+    initramfs: (kernel) => kernel.initramfsGeneric,
+  },
+};
+const DEFAULT_VARIANT = "brix";
+const hasVariant = (key) => Object.prototype.hasOwnProperty.call(VARIANTS, key);
+const requestedVariant = new URLSearchParams(location.search).get("variant");
+const VARIANT_KEY = hasVariant(requestedVariant) ? requestedVariant : DEFAULT_VARIANT;
+const VARIANT = VARIANTS[VARIANT_KEY];
+const HAS_BRIX = VARIANT_KEY === "brix";
+const INITRAMFS_FILE = VARIANT.initramfs(KERNEL);
+
 const ASSETS =
   KERNEL.mode === "atags"
     ? [
         { file: KERNEL.image, kind: 1, label: "kernel", gunzip: true },
-        { file: KERNEL.initramfs, kind: 2, label: "initramfs" },
+        { file: INITRAMFS_FILE, kind: 2, label: "initramfs" },
       ]
     : [
         { file: KERNEL.dtb, kind: 0, label: "DTB" },
         { file: KERNEL.image, kind: 1, label: "kernel", gunzip: true },
-        { file: KERNEL.initramfs, kind: 2, label: "initramfs" },
+        { file: INITRAMFS_FILE, kind: 2, label: "initramfs" },
       ];
 
 // Cache-buster for every Linux asset. Bump with the index.html script tag when
 // a kernel/initramfs/DTB/share changes; GitHub Pages serves the old copy for
 // hours.
-const ASSET_VERSION = "20261218a";
+const ASSET_VERSION = "20261218j";
 
 // Terminal viewport choices. The wasm terminal is compiled for 132x50 max.
 const SIZES = {
@@ -109,7 +138,7 @@ const SPEEDS = {
 const DEFAULT_SPEED = "balanced";
 
 // While the guest is still booting, ignore the Speed selector and burn a much
-// larger frame budget. Once the shell prompt appears the selected Speed takes
+// larger frame budget. Once the guest console appears the selected Speed takes
 // over again; guest time and the Clock setting are untouched.
 const BOOT_TURBO = { label: "Turbo boot", frameMs: 30, sliceMs: 16, maxSlices: 1200 };
 const BOOT_BLIT_MS = 250;
@@ -205,6 +234,9 @@ const faultEl = document.getElementById("fault");
 const perfEl = document.getElementById("perf");
 const hintEl = document.getElementById("hint");
 const reloadButton = document.getElementById("reload");
+const variantSelect = document.getElementById("variant");
+const buildMetaEl = document.getElementById("build-meta");
+const terminalMetaEl = document.getElementById("terminal-meta");
 const kernelSelect = document.getElementById("kernel");
 const versionEl = document.getElementById("version");
 const stage = document.getElementById("stage");
@@ -229,10 +261,34 @@ const viewTabs = document.getElementById("view-tabs");
 const tabBrix = document.getElementById("tab-brix");
 const tabTerminal = document.getElementById("tab-terminal");
 const workspace = document.getElementById("workspace");
+const terminalPane = document.getElementById("terminal-pane");
+const terminalToggle = document.getElementById("terminal-toggle");
+let showTerminal = !HAS_BRIX || stored("terminal", "1") !== "0";
 
-// Reflect the selected kernel in the title, heading, and selector.
-document.title = `Linux ${KERNEL.label} on Lodolite Brix (wasm32)`;
+// Reflect the selected variant and kernel in the title, heading, and selectors.
+document.body.dataset.variant = VARIANT_KEY;
+document.title = HAS_BRIX
+  ? `Brix on Linux · Linux ${KERNEL.label} (wasm32)`
+  : `Generic Linux ${KERNEL.label} on Lodolite ARM (wasm32)`;
 if (versionEl) versionEl.textContent = KERNEL.label;
+if (buildMetaEl) {
+  buildMetaEl.textContent = `${VARIANT.label} · vexpress · ttyAMA0 · BusyBox 1.38.0`;
+}
+if (terminalMetaEl) {
+  terminalMetaEl.textContent = HAS_BRIX
+    ? "ttyAMA0 · Lodolite System Manager"
+    : "ttyAMA0 · BusyBox shell";
+}
+if (variantSelect) {
+  variantSelect.value = VARIANT_KEY;
+  variantSelect.addEventListener("change", () => {
+    const next = hasVariant(variantSelect.value) ? variantSelect.value : DEFAULT_VARIANT;
+    const url = new URL(location.href);
+    if (next === DEFAULT_VARIANT) url.searchParams.delete("variant");
+    else url.searchParams.set("variant", next);
+    location.assign(url);
+  });
+}
 if (kernelSelect) {
   kernelSelect.value = KERNEL_KEY;
   kernelSelect.addEventListener("change", () => {
@@ -329,6 +385,9 @@ let brixImage = null;
 let brixLastSeq = null;
 let brixHasFrame = false;
 let brixAvailable = false;
+let brixLastPresentAt = 0;
+let brixPendingMove = null;
+let brixLastMoveAt = 0;
 
 let running = false;
 let booted = false;
@@ -355,6 +414,10 @@ let statusHoldUntil = 0;
 const IDLE_AFTER_MS = 2000;
 const IDLE_STEP = 250_000;
 const IDLE_DELAY_MS = 250;
+// Match the ldlt-gpu panel's host presentation cadence: scan out at 10 fps and
+// only upload a new frame when the guest's commit sequence changes.
+const BRIX_TARGET_FPS = 10;
+const BRIX_FRAME_MS = 1000 / BRIX_TARGET_FPS;
 
 reloadButton.addEventListener("click", () => location.reload());
 if (sleepButton) sleepButton.addEventListener("click", toggleSleep);
@@ -650,7 +713,7 @@ applyKeysVisibility();
 
 // --- Brix framebuffer appliance -------------------------------------------
 // Brix key/button codes mirror ldlt-brix/web/host.js (the same integer
-// namespace the guest runner decodes from the 9P .brix-input pseudo-file).
+// namespace the guest runner decodes from the virtual GPU input ring).
 const BRIX_KEY_CODES = {
   ArrowLeft: 1, ArrowRight: 2, " ": 3,
   "0": 10, "1": 11, "2": 12, "3": 13, "4": 14,
@@ -667,8 +730,22 @@ const BRIX_KEY_CODES = {
 };
 const BRIX_MODS = { Shift: 1, Ctrl: 2, Alt: 4, Meta: 8 };
 
+function applyTerminalVisibility() {
+  if (terminalPane) terminalPane.hidden = !HAS_BRIX ? false : !showTerminal;
+  if (terminalToggle) {
+    terminalToggle.hidden = !HAS_BRIX;
+    terminalToggle.textContent = showTerminal ? "Hide terminal" : "Show terminal";
+    terminalToggle.setAttribute("aria-expanded", String(showTerminal));
+  }
+}
+
 function setView(view) {
-  const next = view === "terminal" ? "terminal" : "brix";
+  const next = !HAS_BRIX || view === "terminal" ? "terminal" : "brix";
+  if (next === "terminal" && !showTerminal) {
+    showTerminal = true;
+    storePref("terminal", "1");
+    applyTerminalVisibility();
+  }
   if (workspace) workspace.dataset.view = next;
   if (tabBrix) tabBrix.setAttribute("aria-selected", String(next === "brix"));
   if (tabTerminal) tabTerminal.setAttribute("aria-selected", String(next === "terminal"));
@@ -677,12 +754,24 @@ function setView(view) {
 
 if (tabBrix) tabBrix.addEventListener("click", () => setView("brix"));
 if (tabTerminal) tabTerminal.addEventListener("click", () => setView("terminal"));
+if (terminalToggle) {
+  terminalToggle.addEventListener("click", () => {
+    showTerminal = !showTerminal;
+    storePref("terminal", showTerminal ? "1" : "0");
+    applyTerminalVisibility();
+    if (!showTerminal && workspace && workspace.dataset.view === "terminal") {
+      setView("brix");
+    }
+    applyFit();
+  });
+}
+applyTerminalVisibility();
 
 function updateBrixMeta() {
   if (!brixMeta || !brixAvailable) return;
   const size = `${brixFbW}×${brixFbH}`;
   brixMeta.textContent = brixHasFrame
-    ? `${size} · live · click to focus`
+    ? `${size} · live · ${BRIX_TARGET_FPS} fps · click to focus`
     : `${size} · waiting for frame`;
 }
 
@@ -708,6 +797,10 @@ function disableBrix() {
 }
 
 function initBrix() {
+  if (!HAS_BRIX) {
+    disableBrix();
+    return false;
+  }
   if (!wasm || !hasBrixExports(wasm)) {
     console.info("Brix framebuffer exports are absent; hiding the Brix pane");
     disableBrix();
@@ -737,6 +830,9 @@ function initBrix() {
   brixAvailable = true;
   brixLastSeq = null;
   brixHasFrame = false;
+  brixLastPresentAt = 0;
+  brixPendingMove = null;
+  brixLastMoveAt = 0;
   brixCanvas.width = width;
   brixCanvas.height = height;
   brixImage = brixCtx.createImageData(width, height);
@@ -756,6 +852,9 @@ function resetBrix() {
   if (!brixAvailable) return;
   brixLastSeq = null;
   brixHasFrame = false;
+  brixLastPresentAt = 0;
+  brixPendingMove = null;
+  brixLastMoveAt = 0;
   if (brixPlaceholder) {
     brixPlaceholder.hidden = false;
     brixPlaceholder.textContent = "waiting for Brix…";
@@ -770,7 +869,12 @@ function hasNonZeroBytes(bytes) {
   return false;
 }
 
-function renderBrix() {
+function pushBrixHostTime(now) {
+  if (!HAS_BRIX || !wasm || typeof wasm.linux_brix_host_time_ms !== "function") return;
+  wasm.linux_brix_host_time_ms(Math.floor(now) >>> 0);
+}
+
+function renderBrix(now = performance.now()) {
   if (!brixAvailable || !wasm || !mem || !brixCtx || !brixImage) return false;
   let seq;
   try {
@@ -779,6 +883,10 @@ function renderBrix() {
     return false;
   }
   if (seq === brixLastSeq) return false;
+  // Host-side presentation target: coalesce guest updates to 10 fps. Leave
+  // brixLastSeq unchanged while waiting so the latest committed frame is
+  // picked up on the next interval instead of uploading every intermediate.
+  if (now - brixLastPresentAt < BRIX_FRAME_MS) return false;
   brixLastSeq = seq;
 
   const ptr = wasm.linux_brix_fb_ptr() >>> 0;
@@ -817,12 +925,22 @@ function renderBrix() {
     }
   }
   brixCtx.putImageData(brixImage, 0, 0);
+  brixLastPresentAt = now;
   if (!brixHasFrame) {
     brixHasFrame = true;
     if (brixPlaceholder) brixPlaceholder.hidden = true;
     updateBrixMeta();
   }
   return true;
+}
+
+function flushBrixPointerMove(now = performance.now(), force = false) {
+  if (!brixAvailable || !brixPendingMove || !running || asleep) return false;
+  if (!force && now - brixLastMoveAt < BRIX_FRAME_MS) return false;
+  const point = brixPendingMove;
+  brixPendingMove = null;
+  brixLastMoveAt = now;
+  return pushBrixInput(2, 0, 0, point.x, point.y);
 }
 
 function pushBrixInput(kind, mods = 0, code = 0, x = 0, y = 0) {
@@ -881,15 +999,25 @@ if (brixCanvas) {
       brixCanvas.focus();
     }
     const { x, y } = brixPoint(event);
+    // Deliver the latest hover position before the click so the guest has the
+    // matching focus state, then keep the click itself immediate.
+    brixPendingMove = { x, y };
+    flushBrixPointerMove(performance.now(), true);
     pushBrixInput(3, 0, 0, x, y);
   });
   brixCanvas.addEventListener("pointermove", (event) => {
-    if (!brixAvailable) return;
+    if (!brixAvailable || !running || asleep) return;
     const { x, y } = brixPoint(event);
-    pushBrixInput(2, 0, 0, x, y);
+    brixPendingMove = { x, y };
+    if (performance.now() - brixLastMoveAt >= BRIX_FRAME_MS) {
+      flushBrixPointerMove();
+    } else if (!idleTimer) {
+      schedule();
+    }
   });
   brixCanvas.addEventListener("pointerleave", () => {
     if (!brixAvailable) return;
+    brixPendingMove = null;
     pushBrixInput(4, 0, 0, 0, 0);
   });
 }
@@ -1199,6 +1327,7 @@ function startCursorBlink() {
 
 function snapshotMeta() {
   return {
+    variant: VARIANT_KEY,
     kernel: KERNEL_KEY,
     ram: ramMb,
     clock: clockKey,
@@ -1230,7 +1359,7 @@ async function saveSnapshot() {
     return;
   }
   if (!booted) {
-    setStatus("wait for the shell prompt before taking a snapshot");
+    setStatus("wait for the guest console before taking a snapshot");
     return;
   }
   cancelScheduled();
@@ -1358,6 +1487,10 @@ function visibleTermText() {
 function sawShellPrompt() {
   const text = visibleTermText();
   if (!text) return false;
+  // Brix initramfs archives launch the Lodolite System Manager from
+  // /mnt/share/lodolite-loader on ttyAMA0; the generic variant boots straight
+  // to the BusyBox `~ #` prompt. Keep accepting either console.
+  if (text.includes("Lodolite System Manager")) return true;
   const lines = text.split("\n").map((line) => line.trimEnd());
   while (lines.length && lines[lines.length - 1].trim() === "") lines.pop();
   const last = lines.length ? lines[lines.length - 1].trim() : "";
@@ -1382,6 +1515,7 @@ function pollBootPrompt(now) {
 function pump() {
   if (!running || asleep) return;
   const frameStart = performance.now();
+  pushBrixHostTime(frameStart);
 
   const seq = wasm.linux_output_seq();
   if (seq !== lastOutputSeq) {
@@ -1391,7 +1525,11 @@ function pump() {
 
   if (!booted) pollBootPrompt(frameStart);
 
-  // Idle throttling only applies once the shell prompt is up: do not slow a
+  // Deliver a coalesced pointer move at the 10 fps display cadence; this
+  // wakes the machine for the resulting frame if it was idle.
+  flushBrixPointerMove(frameStart);
+
+  // Idle throttling only applies once the guest console is up: do not slow a
   // boot that happens to pause for more than two seconds between messages.
   if (
     booted &&
@@ -1400,7 +1538,7 @@ function pump() {
   ) {
     wasm.linux_run(IDLE_STEP);
     blit();
-    renderBrix();
+    renderBrix(frameStart);
     report(STATUS_BUDGET);
     idleTimer = setTimeout(() => {
       idleTimer = 0;
@@ -1436,7 +1574,7 @@ function pump() {
     blit();
     lastBlitAt = now;
   }
-  renderBrix();
+  renderBrix(now);
   report(status);
 
   if (status === STATUS_FAULT) {

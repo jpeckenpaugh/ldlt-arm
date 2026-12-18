@@ -40,7 +40,7 @@ use core::fmt::Write;
 use ldlt_arm9p::HostFs;
 use ldlt_arm_core::cpu::{Exception, SVC_MODE};
 use ldlt_arm_core::{Cpu, Trap};
-use ldlt_arm_devs::Machine;
+use ldlt_arm_devs::{BrixGpu, Machine};
 
 use crate::atags;
 use crate::dtb;
@@ -236,6 +236,21 @@ impl Runner {
     /// Replace the machine's 9P host backend.
     pub fn install_9p(&mut self, host: Box<dyn HostFs>, tag: &[u8]) {
         self.machine.install_9p(host, tag);
+    }
+
+    /// Clear the Brix virtual GPU display window before a new boot.
+    pub fn reset_brix_gpu(&mut self) {
+        self.machine.brix_gpu_mut().reset();
+    }
+
+    /// Borrow the Brix virtual GPU display window.
+    pub fn brix_gpu(&self) -> &BrixGpu {
+        self.machine.brix_gpu()
+    }
+
+    /// Mutably borrow the Brix virtual GPU display window.
+    pub fn brix_gpu_mut(&mut self) -> &mut BrixGpu {
+        self.machine.brix_gpu_mut()
     }
 
     /// Change the boot profile.

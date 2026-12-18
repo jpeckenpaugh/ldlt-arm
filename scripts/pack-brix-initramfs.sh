@@ -1,19 +1,28 @@
 #!/bin/sh
-# Install the Brix userspace runner into the Linux 5.15 BusyBox initramfs and
-# enable the /mnt/share 9P host bridge used by the browser console.
+# Install the Brix userspace runner into a Linux BusyBox initramfs (5.15
+# default; works with every bundled kernel) and launch it from /init. The
+# serial terminal then loads the Lodolite System Manager from the 9P share at
+# /mnt/share/lodolite-loader as a child of /init, falling back to the BusyBox
+# shell if it is missing or when the manager quits. The 9P share stays an
+# ordinary artifact mount; Brix's display and input use the virtual GPU device
+# window instead (see web/linux/README.md).
 #
 # Usage:
 #   sh scripts/pack-brix-initramfs.sh [BRIX_BIN] [BASE_INITRAMFS]
+#   BRIX_INITRAMFS_OUT=out.cpio.gz sh scripts/pack-brix-initramfs.sh brix base.cpio.gz
 #
 # BRIX_BIN defaults to $BRIX_BIN, then /tmp/opencode/brix-linux/brix when that
 # exists.  BASE_INITRAMFS defaults to $BRIX_INITRAMFS_BASE, then
 # web/linux/initramfs-5.15.227.cpio.gz; the packed archive is written back to
 # BASE_INITRAMFS unless $BRIX_INITRAMFS_OUT selects another path.
 #
-# The script is idempotent: running it again replaces /usr/bin/brix, keeps the
-# cache=none mount option, and does not duplicate the /init launch line.  It
-# only targets the 5.15 initramfs by default; other kernels' initramfs files
-# are never touched.
+# The script is idempotent: running it again replaces /usr/bin/brix, removes
+# any stale cache=none option from the 9P mount, and does not duplicate the
+# /init launch line. It targets the 5.15 initramfs by default; pass another
+# base archive explicitly for 2.6 and the other kernels' initramfs files are
+# never touched unless selected. /init launches /mnt/share/lodolite-loader on
+# ttyAMA0 when present, keeping the BusyBox shell as its `S` child and as the
+# fallback when the share is unavailable or the manager quits.
 
 set -eu
 
@@ -22,7 +31,7 @@ repo_root=$(CDPATH= cd -- "$script_dir/.." && pwd)
 
 case "${1:-}" in
     -h|--help)
-        sed -n '2,16p' "$0" | sed 's/^# \{0,1\}//'
+        sed -n '2,20p' "$0" | sed 's/^# \{0,1\}//'
         exit 0
         ;;
 esac
@@ -59,6 +68,10 @@ if [ ! -f "$BASE_INITRAMFS" ]; then
     echo "pack-brix-initramfs.sh: base initramfs not found: $BASE_INITRAMFS" >&2
     exit 2
 fi
+case "$BASE_INITRAMFS" in
+    /*) ;;
+    *) BASE_INITRAMFS="$PWD/$BASE_INITRAMFS" ;;
+esac
 
 WORK=$(mktemp -d "${TMPDIR:-/tmp}/pack-brix-initramfs.XXXXXX")
 trap 'rm -rf "$WORK"' EXIT HUP INT TERM
@@ -83,33 +96,62 @@ if grep -q '/usr/bin/brix' "$INIT"; then
 else
     has_brix=0
 fi
+if grep -q '/mnt/share/lodolite-loader' "$INIT"; then
+    has_manager=1
+else
+    has_manager=0
+fi
 
 INIT_TMP="$EXTRACT/init.brix.tmp"
-echo "==> updating /init (9p cache=none + Brix launch)"
-awk -v has_brix="$has_brix" '
+echo "==> updating /init (Brix launch and Lodolite System Manager)"
+awk -v has_brix="$has_brix" -v has_manager="$has_manager" '
     {
         line = $0
-        is_mount = (line ~ /^[[:space:]]*mount[[:space:]]/ &&
+        is_mount = ((line ~ /^[[:space:]]*mount[[:space:]]/ ||
+                     line ~ /^[[:space:]]*\/bin\/mount[[:space:]]/) &&
                     line ~ /\/mnt\/share/ &&
                     line ~ /9p/)
-        if (is_mount && line !~ /cache=none/) {
-            sub(/-o[[:space:]]+[^[:space:]]+/, "&,cache=none", line)
+        is_shell_exec = (line ~ /^[[:space:]]*exec[[:space:]]+/ &&
+                         line ~ /\/bin\/cttyhack/ &&
+                         line ~ /\/bin\/sh/)
+        if (line ~ /^[[:space:]]*exec[[:space:]]+.*\/mnt\/share\/lodolite-loader/) {
+            sub(/^[[:space:]]*exec[[:space:]]+/, "    ", line)
         }
-        print line
-        if (is_mount && line ~ /cache=none/) {
+        if (line ~ /^[[:space:]]*#[[:space:]]*Brix framebuffer appliance over the 9P host bridge/) {
+            line = "# Brix appliance on the virtual GPU display device"
+        }
+        if (is_mount) {
+            sub(/,cache=none/, "", line)
+            print line
             mount_ok = 1
             if (!inserted && !has_brix) {
                 print ""
-                print "# Brix framebuffer appliance over the 9P host bridge"
+                print "# Brix appliance on the virtual GPU display device"
                 print "/usr/bin/brix >/dev/console 2>&1 &"
                 inserted = 1
             }
+            next
         }
+        if (is_shell_exec) {
+            if (!has_manager) {
+                print "if [ -x /mnt/share/lodolite-loader ]; then"
+                print "    /bin/setsid /bin/cttyhack /mnt/share/lodolite-loader"
+                print "fi"
+            }
+            print line
+            manager_ok = 1
+            next
+        }
+        print line
     }
     END {
         if (!mount_ok) {
             print "pack-brix-initramfs.sh: could not find the 9p /mnt/share mount line in /init" > "/dev/stderr"
             exit 3
+        }
+        if (!manager_ok && !has_manager) {
+            print "pack-brix-initramfs.sh: could not find the cttyhack shell exec line in /init" > "/dev/stderr"
+            exit 4
         }
     }
 ' "$INIT" > "$INIT_TMP"

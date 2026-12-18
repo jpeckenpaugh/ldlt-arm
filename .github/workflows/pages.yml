@@ -65,18 +65,21 @@ jobs:
           node --check web/linux/snapshot.js
           node --check scripts/linux-wasm-check.mjs
 
-      # The headless gate boots the built wasm and drives it to a BusyBox
-      # prompt. It needs no guest rootfs build: it loads web/linux/share.bin
+      # The headless gate boots the built wasm for both the Brix Desktop +
+      # Lodolite System Manager initramfs and the generic BusyBox-only
+      # initramfs. It needs no guest rootfs build: it loads web/linux/share.bin
       # when present (committed) and otherwise falls back to the module's
       # built-in DemoFs. Kernel blobs are the committed Image-*/initramfs-*/
-      # vexpress-brix-*.dtb files. Run every bundled kernel so PRs catch
-      # regressions anywhere; `set -e` aborts on the first failing kernel.
-      - name: Boot gates (all kernels)
+      # vexpress-brix-*.dtb files. Run every bundled kernel for both variants
+      # so PRs catch regressions anywhere; `set -e` aborts on the first failure.
+      - name: Boot gates (all kernels, both variants)
         run: |
           set -e
-          for kernel in 2.6 3.19 4.19 5.15 6.19; do
-            echo "==> Linux $kernel"
-            node scripts/linux-wasm-check.mjs --dir web/linux --kernel "$kernel"
+          for variant in brix generic; do
+            for kernel in 2.6 3.19 4.19 5.15 6.19; do
+              echo "==> Linux $kernel ($variant)"
+              node scripts/linux-wasm-check.mjs --dir web/linux --variant "$variant" --kernel "$kernel"
+            done
           done
 
       - uses: actions/configure-pages@v5

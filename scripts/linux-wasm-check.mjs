@@ -1,12 +1,16 @@
 #!/usr/bin/env node
 // Headless gate for the wasm32 Linux boot: load the selected kernel's blobs
-// (--kernel 2.6|3.19|4.19|5.15|6.19), drive the machine until the BusyBox prompt, then run a
-// couple of commands. If DIR/share.bin exists it is loaded as the read-only
-// /mnt/share tree; otherwise the built-in DemoFs (README + hello.txt) is used.//
-//   node scripts/linux-wasm-check.mjs [--dir DIR] [--kernel 2.6|3.19|4.19|5.15|6.19]
+// (--kernel 2.6|3.19|4.19|5.15|6.19) for either the `brix` build (Brix Desktop
+// + Lodolite System Manager) or the `generic` build (BusyBox shell only, no
+// Brix/Manager auto-start), drive to the expected console, switch to the shell
+// with lowercase `s` when needed, then run a couple of commands. If
+// DIR/share.bin exists it is loaded as the read-only /mnt/share tree; otherwise
+// the built-in DemoFs (README + hello.txt) is used.
+//   node scripts/linux-wasm-check.mjs [--dir DIR] [--variant brix|generic]
+//        [--kernel 2.6|3.19|4.19|5.15|6.19]
 //
-// Exits 0 only if the guest reaches `~ #` and answers `busybox` and shell
-// arithmetic correctly.
+// Exits 0 only if the expected console appears, the guest answers `busybox`
+// and shell arithmetic correctly, and (for brix) the manager stats are shown.
 
 import { existsSync, readFileSync } from "node:fs";
 import { gunzipSync } from "node:zlib";
@@ -16,6 +20,7 @@ import { fileURLToPath } from "node:url";
 const ROOT = resolve(dirname(fileURLToPath(import.meta.url)), "..");
 const DEFAULTS = {
   dir: resolve(ROOT, "web/linux"),
+  variant: "brix",
   kernel: "3.19",
   chunks: 2400,
   chunk: 500_000,
@@ -80,6 +85,9 @@ function parseArgs(argv) {
       case "--dir":
         opts.dir = resolve(argv[++i]);
         break;
+      case "--variant":
+        opts.variant = argv[++i];
+        break;
       case "--kernel":
         opts.kernel = argv[++i];
         break;
@@ -98,7 +106,7 @@ function parseArgs(argv) {
       case "-h":
       case "--help":
         console.log(
-          "usage: node scripts/linux-wasm-check.mjs [--dir DIR] [--kernel 2.6|3.19|4.19|5.15|6.19] [--ram MB] [--mhz N]",
+          "usage: node scripts/linux-wasm-check.mjs [--dir DIR] [--variant brix|generic] [--kernel 2.6|3.19|4.19|5.15|6.19] [--ram MB] [--mhz N]",
         );
         process.exit(0);
         break;
@@ -109,6 +117,10 @@ function parseArgs(argv) {
   }
   if (!KERNELS[opts.kernel]) {
     console.error(`unknown kernel: ${opts.kernel} (expected 2.6, 3.19, 4.19, 5.15, or 6.19)`);
+    process.exit(2);
+  }
+  if (opts.variant !== "brix" && opts.variant !== "generic") {
+    console.error(`unknown variant: ${opts.variant} (expected brix or generic)`);
     process.exit(2);
   }
   return opts;
@@ -139,7 +151,7 @@ async function main() {
   const off = (name) => resolve(opts.dir, name);
 
   console.log(
-    `kernel: Linux ${kernel.label} (initramfs base ${kernel.base})` +
+    `kernel: Linux ${kernel.label} (${opts.variant} initramfs, base ${kernel.base})` +
       (opts.ram ? ` ram=${opts.ram}M` : "") +
       ` clock=${opts.mhz}MHz`,
   );
@@ -181,7 +193,11 @@ async function main() {
   };
 
   for (const asset of kernel.assets) {
-    let bytes = readFileSync(off(asset.file));
+    const file =
+      asset.kind === 2 && opts.variant === "generic"
+        ? asset.file.replace(/\.cpio\.gz$/, "-generic.cpio.gz")
+        : asset.file;
+    let bytes = readFileSync(off(file));
     if (asset.gunzip) bytes = gunzipSync(bytes);
     if (asset.kind === 0 && opts.ram) bytes = patchDtbRam(bytes, opts.ram);
     if (bytes.length > w.linux_asset_cap()) {
@@ -211,39 +227,87 @@ async function main() {
   const bootRc = kernel.mode === "atags" ? w.linux_boot_atags() : w.linux_boot();
   if (bootRc !== 0) throw new Error("linux boot failed");
 
+  const runSlice = () => {
+    if (typeof w.linux_brix_host_time_ms === "function") {
+      w.linux_brix_host_time_ms(Math.floor(performance.now()) >>> 0);
+    }
+    return w.linux_run(opts.chunk);
+  };
+  const sawManager = (screenText) => screenText.includes("Lodolite System Manager");
+  const sawPrompt = (screenText) => screenText.includes("~ #");
+
   const started = Date.now();
   let text = "";
   let chunks = 0;
-  let sawPrompt = false;
+  let sawReady = false;
   for (; chunks < opts.chunks; chunks += 1) {
-    const status = w.linux_run(opts.chunk);
+    const status = runSlice();
     if (status === 3) {
       throw new Error(`guest fault ${w.linux_fault()} at pc 0x${w.linux_pc().toString(16)}`);
     }
     if (chunks % 2 === 0) {
       text = screen();
-      if (text.includes("~ #")) {
-        sawPrompt = true;
+      if (sawManager(text) || sawPrompt(text)) {
+        sawReady = true;
         break;
       }
     }
   }
   // One more slice so the auto-`stty echo` injection lands.
-  w.linux_run(opts.chunk);
+  runSlice();
   text = screen();
 
   const bootMs = Date.now() - started;
   const steps = w.linux_steps();
   const mips = steps / 1e6 / (bootMs / 1000);
 
-  if (!sawPrompt) {
-    console.error("did not reach the shell prompt. last screen:\n" + text);
+  if (!sawReady) {
+    console.error("did not reach the guest console. last screen:\n" + text);
+    process.exit(1);
+  }
+  if (opts.variant === "brix" && !sawManager(text)) {
+    console.error("brix variant did not show the Lodolite System Manager:\n" + text);
+    process.exit(1);
+  }
+  if (opts.variant === "generic" && (sawManager(text) || !sawPrompt(text))) {
+    console.error("generic variant should boot straight to the BusyBox shell:\n" + text);
     process.exit(1);
   }
   console.log(
-    `reached shell: ${(steps / 1e6).toFixed(1)}M steps in ${(bootMs / 1000).toFixed(1)}s ` +
+    `reached ${sawManager(text) ? "system manager" : "shell"}: ` +
+      `${(steps / 1e6).toFixed(1)}M steps in ${(bootMs / 1000).toFixed(1)}s ` +
       `(${mips.toFixed(1)}M steps/s)`,
   );
+
+  if (opts.variant === "brix") {
+    for (const want of [/Lodolite System Manager/, /Framebuffer Desktop App/, /FB\s+800x600 RGBA8888/]) {
+      if (!want.test(text)) {
+        console.error(`missing ${want} on the system manager screen:\n` + text);
+        process.exit(1);
+      }
+    }
+    console.log("ok: Lodolite System Manager stats");
+    // Direct keys are case-insensitive; use lowercase to cover that path too.
+    send("s");
+    let shellReady = false;
+    for (let i = 0; i < 400; i += 1) {
+      const status = runSlice();
+      if (status === 3) {
+        throw new Error(`guest fault ${w.linux_fault()} at pc 0x${w.linux_pc().toString(16)}`);
+      }
+      if (i % 2 === 0) {
+        text = screen();
+        if (sawPrompt(text)) {
+          shellReady = true;
+          break;
+        }
+      }
+    }
+    if (!shellReady) {
+      console.error("did not reach the shell prompt after pressing S:\n" + text);
+      process.exit(1);
+    }
+  }
 
   const expectations =
     kernel.mode === "atags"
@@ -256,6 +320,14 @@ async function main() {
                 { input: "ls /mnt/share\r", want: /mcroot/ },
                 { input: "ls /mnt/share/mcroot/usr/bin/mc\r", want: /usr\/bin\/mc/ },
                 { input: "mount | grep /mnt/share\r", want: /type 9p/ },
+              ]
+            : []),
+          ...(opts.variant === "generic"
+            ? [
+                {
+                  input: "test -x /usr/bin/brix && echo HAS_BRIX || echo NO_BRIX\r",
+                  want: /NO_BRIX/,
+                },
               ]
             : []),
           { input: "echo 2.6-shell-ok\r", want: /2\.6-shell-ok/ },
@@ -273,12 +345,20 @@ async function main() {
                 { input: "ls /mnt/share\r", want: /hello\.txt/ },
                 { input: "cat /mnt/share/hello.txt\r", want: /Hello from the wasm32 host share!/ },
               ]),
+          ...(opts.variant === "generic"
+            ? [
+                {
+                  input: "test -x /usr/bin/brix && echo HAS_BRIX || echo NO_BRIX\r",
+                  want: /NO_BRIX/,
+                },
+              ]
+            : []),
           { input: "echo RUST_WASM_OK\r", want: /RUST_WASM_OK/ },
         ];
 
   for (const check of expectations) {
     send(check.input);
-    for (let i = 0; i < 8; i += 1) w.linux_run(opts.chunk);
+    for (let i = 0; i < 8; i += 1) runSlice();
     text = screen();
     if (!check.want.test(text)) {
       console.error(`missing ${check.want} after ${JSON.stringify(check.input)}\n` + text);

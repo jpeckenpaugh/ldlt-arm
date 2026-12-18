@@ -1,4 +1,11 @@
-# Linux 6.19 for Lodolite Brix (Rust Brix)
+# Linux 6.19 for Brix on Linux (Lodolite ARM)
+
+> Part of the **Brix on Linux** experiment — a subset/build of
+> [Lodolite Brix](https://brix.lodolite.studio/), not a replacement for it. The
+> full Lodolite Brix web appliance, including its 2p and 4p gaming scenarios,
+> lives at <https://brix.lodolite.studio/>. The stock initramfs produced by this
+> build is the **generic** BusyBox variant; `scripts/pack-brix-initramfs.sh`
+> derives the Brix-on-Linux variant stored in `web/linux/initramfs-*.cpio.gz`.
 
 6.19 is the newest kernel that still carries the Versatile Express A9 board
 (`ARCH_VEXPRESS` in `arch/arm/mach-versatile/Kconfig`, `vexpress_defconfig`,
@@ -44,7 +51,7 @@ and the Makefile variable must then match.
 
 ## Kernel config
 
-`vexpress_defconfig` plus the Lodolite Brix overrides:
+`vexpress_defconfig` plus the Brix on Linux kernel overrides:
 
 - `SMP=n`, `NR_CPUS=1`, `VMSPLIT_3G`, `ARM_LPAE=n`, `THUMB2_KERNEL=n`
 - `VFP=n`, `NEON=n`, `CPU_IDLE=n`, `OABI_COMPAT=n`, `FPE_NWFPE=n`

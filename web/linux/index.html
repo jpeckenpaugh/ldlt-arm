@@ -3,10 +3,10 @@
   <head>
     <meta charset="utf-8" />
     <meta name="viewport" content="width=device-width, initial-scale=1" />
-    <title>Linux on Lodolite Brix (wasm32)</title>
+    <title>Brix on Linux (wasm32)</title>
     <meta
       name="description"
-      content="Linux 2.6.39.4, 3.19.8, 4.19.325, 5.15.227, or 6.19.14 booting on Lodolite Brix (Rust Brix / rbrix), the Rust A32 core compiled to wasm32, with a Lodolite terminal attached to ttyAMA0."
+      content="Brix on Linux — a subset/build of Lodolite Brix, not a replacement — boots Linux 2.6.39.4 through 6.19.14 on the ldlt-arm A32 core compiled to wasm32, with Brix Desktop/Lodolite System Manager or generic BusyBox shell builds."
     />
     <style>
       :root {
@@ -99,7 +99,8 @@
       #workspace {
         width: min(100%, 1040px);
         display: flex;
-        align-items: flex-start;
+        flex-direction: column;
+        align-items: center;
         gap: 14px;
       }
       .pane {
@@ -107,9 +108,13 @@
         flex-direction: column;
         gap: 8px;
         min-width: 0;
+        width: 100%;
       }
-      .pane-brix { flex: 3 1 0; }
-      .pane-terminal { flex: 2 1 0; }
+      /* Stack the panes on desktop so the serial terminal gets the full
+         1040px width (roughly 13px per character at 80x24) instead of a
+         cramped 5px cell in a side column. */
+      .pane-brix { max-width: 820px; }
+      .pane-terminal { max-width: 1040px; }
       .pane-head {
         display: flex;
         align-items: baseline;
@@ -239,7 +244,8 @@
       @media (max-width: 860px) {
         #workspace { display: block; }
         #view-tabs:not([hidden]) { display: flex; }
-        .pane-brix, .pane-terminal { width: 100%; }
+        .pane-brix, .pane-terminal { width: 100%; max-width: none; }
+        #terminal-toggle { display: none; }
         #workspace[data-view="brix"] .pane-terminal,
         #workspace[data-view="terminal"] .pane-brix {
           display: none !important;
@@ -249,10 +255,17 @@
   </head>
   <body>
     <header>
-      <a class="back" href="../">← Lodolite Brix</a>
-      <h1>Linux <span id="version">3.19.8</span> on Lodolite Brix · wasm32</h1>
-      <span class="meta">Rust Brix (rbrix) · vexpress · ttyAMA0 · BusyBox 1.38.0</span>
+      <a class="back" href="../">← Lodolite ARM</a>
+      <h1>Brix on Linux · Linux <span id="version">3.19.8</span> · wasm32</h1>
+      <span class="meta" id="build-meta">Brix on Linux · Brix Desktop + Lodolite System Manager · vexpress · ttyAMA0 · BusyBox 1.38.0</span>
+      <a class="back" href="https://brix.lodolite.studio/">Full Lodolite Brix ↗</a>
       <span class="spacer"></span>
+      <label class="control">Build
+        <select id="variant" aria-label="Linux build variant">
+          <option value="brix">Brix + System Manager</option>
+          <option value="generic">Generic Linux</option>
+        </select>
+      </label>
       <label class="control">Kernel
         <select id="kernel" aria-label="Linux kernel version">
           <option value="2.6">2.6.39.4</option>
@@ -291,6 +304,7 @@
       </label>
       <label class="control fit" title="Run the boot with a large host frame budget; normal Speed returns at the shell prompt"><input type="checkbox" id="boot-turbo" checked /> Turbo boot</label>
       <label class="control fit"><input type="checkbox" id="fit" /> Fit</label>
+      <button id="terminal-toggle" type="button" aria-controls="terminal-pane" aria-expanded="true" title="Show or hide the serial terminal">Hide terminal</button>
       <button id="keys" type="button" aria-pressed="false" aria-controls="keybar">Keys</button>
       <button id="sleep" type="button" title="Stop scheduling CPU slices but keep the machine in RAM">Sleep</button>
       <button id="snapshot" type="button" title="Save the current guest state for fast restore">Snapshot</button>
@@ -318,7 +332,7 @@
       <section class="pane pane-terminal" id="terminal-pane" aria-label="Linux serial terminal">
         <div class="pane-head">
           <span class="pane-title">Serial terminal</span>
-          <span class="pane-meta">ttyAMA0 · BusyBox shell</span>
+          <span class="pane-meta" id="terminal-meta">ttyAMA0 · Lodolite System Manager</span>
         </div>
         <div id="stage">
           <canvas id="screen" tabindex="0" aria-label="Linux serial console"></canvas>
@@ -361,6 +375,6 @@
       <span id="perf"></span>
     </footer>
 
-    <script type="module" src="./linux.js?v=20261218a"></script>
+    <script type="module" src="./linux.js?v=20261218j"></script>
   </body>
 </html>

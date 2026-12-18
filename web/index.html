@@ -3,10 +3,10 @@
   <head>
     <meta charset="utf-8" />
     <meta name="viewport" content="width=device-width, initial-scale=1" />
-    <title>ldlt-arm · Linux on Lodolite Brix</title>
+    <title>ldlt-arm · Brix on Linux &amp; generic Linux</title>
     <meta
       name="description"
-      content="Linux 2.6.39.4 through 6.19.14 booting on the ldlt-arm A32 core compiled to wasm32, in the browser."
+      content="Brix on Linux (a subset/build of Lodolite Brix, not a replacement) and generic Linux builds booting 2.6.39.4 through 6.19.14 on the ldlt-arm A32 core compiled to wasm32."
     />
     <link rel="icon" href="data:," />
     <style>
@@ -31,7 +31,7 @@
         font: 14px/1.5 ui-monospace, SFMono-Regular, Menlo, Consolas, monospace;
       }
       main {
-        width: min(100%, 560px);
+        width: min(100%, 640px);
         border: 1px solid var(--line);
         border-radius: 10px;
         background: var(--panel);
@@ -45,6 +45,7 @@
       }
       h1 span { color: var(--accent); }
       p { margin: 0 0 18px; color: var(--dim); }
+      p a { color: var(--accent); }
       a.entry {
         display: flex;
         align-items: center;
@@ -60,29 +61,41 @@
         border-color: var(--accent);
         outline: none;
       }
-      a.entry small { display: block; color: var(--dim); font-size: 12px; }
+      a.entry small { display: block; color: var(--dim); font-size: 12px; margin-top: 2px; }
       a.entry .arrow { color: var(--accent); }
-      p.brix-note {
+      .links { display: grid; gap: 10px; }
+      p.note {
         margin: 14px 0 0;
         font-size: 12px;
       }
-      p.brix-note a { color: var(--accent); }
+      p.note a { color: var(--accent); }
     </style>
   </head>
   <body>
     <main>
-      <h1><span>ldlt-arm</span> · Linux on Lodolite Brix</h1>
-      <p>Deterministic A32 core, Versatile Express machine, and 9P share, compiled to wasm32.</p>
-      <a class="entry" href="./linux/">
-        <span>
-          Open the Linux console
-          <small>2.6.39.4 · 3.19.8 · 4.19.325 · 5.15.227 · 6.19.14</small>
-        </span>
-        <span class="arrow" aria-hidden="true">→</span>
-      </a>
-      <p class="brix-note">
-        Linux 5.15 also boots the <strong>Brix framebuffer appliance</strong> beside the serial terminal.
-        <a href="./linux/?kernel=5.15">Open Linux 5.15 →</a>
+      <h1><span>ldlt-arm</span> · Brix on Linux &amp; generic Linux</h1>
+      <p><strong>Brix on Linux</strong> is an experiment and subset/build of <a href="https://brix.lodolite.studio/">Lodolite Brix</a>, not a replacement for it. The full Lodolite Brix web appliance, including its 2p and 4p gaming scenarios, lives at <a href="https://brix.lodolite.studio/">brix.lodolite.studio</a>.</p>
+      <p>Deterministic A32 core, Versatile Express machine, and 9P share, compiled to wasm32. Choose a build; both support every bundled kernel from 2.6.39.4 through 6.19.14.</p>
+      <div class="links">
+        <a class="entry" href="./linux/?variant=brix">
+          <span>
+            Brix on Linux Desktop + Lodolite System Manager
+            <small>Brix subset build · 5 kernels · 800×600 desktop on the virtual GPU · full-screen System Manager on ttyAMA0</small>
+          </span>
+          <span class="arrow" aria-hidden="true">→</span>
+        </a>
+        <a class="entry" href="./linux/?variant=generic">
+          <span>
+            Generic Linux (BusyBox shell)
+            <small>5 kernels · original initramfs · serial console only, without Brix Desktop or System Manager auto-starting</small>
+          </span>
+          <span class="arrow" aria-hidden="true">→</span>
+        </a>
+      </div>
+      <p class="note">
+        Both open with kernel, build, terminal-size, RAM, speed, clock, and snapshot controls.
+        Direct 5.15 links: <a href="./linux/?variant=brix&amp;kernel=5.15">Brix 5.15</a> ·
+        <a href="./linux/?variant=generic&amp;kernel=5.15">Generic 5.15</a>
       </p>
     </main>
   </body>

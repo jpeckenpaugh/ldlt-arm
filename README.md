@@ -2,11 +2,23 @@
 
 A local monorepo for the **deterministic A32 stack**: a `no_std` ARMv7-A
 (A32) CPU core, a Versatile Express board model, a 9P2000.u protocol engine, a
-reusable Linux boot layer, its wasm32 build, and the native `rbrix` runner. The
-crates are usable independently, but together they model a small deterministic
-machine with explicit host seams instead of hidden globals, threads, or clocks.
+reusable Linux boot layer, its wasm32 build, the Brix-on-Linux virtual GPU
+bridge, and the native `rbrix` runner. The crates are usable independently, but
+together they model a small deterministic machine with explicit host seams
+instead of hidden globals, threads, or clocks.
 
-**Demo:** [Linux 2.6.39.4 through 6.19.14 on the A32 core (wasm32)](https://lok.livive.net/ldlt-arm/linux/).
+**Brix on Linux** is an experiment and subset/build of
+[Lodolite Brix](https://brix.lodolite.studio/), not a replacement for it. The
+full Lodolite Brix web appliance, including its 2p and 4p gaming scenarios,
+lives at <https://brix.lodolite.studio/>.
+
+**Demo:** [arm.lodolite.studio](https://arm.lodolite.studio/) runs Linux
+2.6.39.4 through 6.19.14 on the A32 core (wasm32):
+
+- [Brix on Linux — Brix Desktop + Lodolite System Manager](https://arm.lodolite.studio/linux/?variant=brix) (default)
+- [Generic Linux — BusyBox shell only](https://arm.lodolite.studio/linux/?variant=generic)
+
+Latest tagged release: `v0.2.0`.
 
 ## Layout
 
@@ -19,6 +31,10 @@ ldlt-arm/
     ldlt-arm-linux/        Linux profiles, ATAGS/DTB, shared CPU runner
     ldlt-arm-linux-wasm/   wasm32 cdylib: Linux machine + lterm console
     rbrix/                 native CLI, host 9P share, ELF and GPU runners
+  web/                     arm.lodolite.studio landing page + /linux/ console assets
+  scripts/                 wasm build/check and initramfs packing helpers
+  misc/lodolite-loader/    Lodolite System Manager source and share.bin updater
+  misc/linux-*/            pinned kernel/DTB/initramfs build recipes
 ```
 
 Dependency direction:
@@ -46,8 +62,9 @@ ldlt-arm9p      (independent)
 `Bus` and `Host` traits. `ldlt-arm9p` is a pure request-frame-in /
 reply-frame-out state machine over a synchronous `HostFs` seam.
 `ldlt-arm-devs` wires those seams into a board model (RAM, PL011 UART, SP804
-timer, GIC-400, system registers/controller, and an optional virtio-9p
-transport). `ldlt-arm-linux` adds the kernel profiles, ATAGS/DTB setup, and the
+timer, GIC-400, system registers/controller, an optional virtio-9p transport,
+and the Brix-on-Linux virtual GPU display/input window at `0x10020000`).
+`ldlt-arm-linux` adds the kernel profiles, ATAGS/DTB setup, and the
 deterministic CPU/machine runner shared by the wasm machine and `rbrix`.
 
 ## Crates
@@ -94,6 +111,26 @@ rustflags = ["-C", "link-arg=-zstack-size=8388608"]
 
 Downstream consumers of `ldlt-arm-linux-wasm` must set the same flag in their own
 `.cargo/config.toml`.
+
+## Web demo
+
+`web/` holds the landing page and the browser console. The console has two
+build variants selected with `?variant=`:
+
+- `brix` (default): Brix on Linux, with the subset Brix Desktop rendered into
+  the virtual GPU and the Lodolite System Manager on `ttyAMA0`;
+- `generic`: the original BusyBox-only initramfs with no Brix Desktop or
+  System Manager auto-starting.
+
+```sh
+sh web/linux/build.sh
+node scripts/linux-wasm-check.mjs --variant brix --kernel 3.19
+node scripts/linux-wasm-check.mjs --variant generic --kernel 3.19
+sh web/linux/serve.sh
+```
+
+See [`web/linux/README.md`](web/linux/README.md) for the device window ABI,
+asset layout, packing workflow, and deployment gates.
 
 Thin `make` wrappers:
 

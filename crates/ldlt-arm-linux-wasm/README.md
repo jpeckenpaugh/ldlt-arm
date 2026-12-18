@@ -1,12 +1,14 @@
 # ldlt-arm-linux-wasm
 
-A **wasm32 `no_std` VExpress machine that boots Linux to a BusyBox shell** in
-the browser.
+A **wasm32 `no_std` VExpress machine** used by the **Brix on Linux** experiment
+(a subset/build of [Lodolite Brix](https://brix.lodolite.studio/), not a
+replacement) and its generic BusyBox-only Linux builds. It boots Linux to the
+Lodolite guest console (System Manager or BusyBox shell) in the browser.
 
-The crate is the wasm32 sibling of `rbrix --boot`. It owns a static arena and
-bump allocator, the terminal grid, the framebuffer, the read-only 9P shares, and
-a C ABI (`linux_*`, `term_*`, `scratch_*`). The CPU, machine, kernel profiles,
-ATAGS/DTB setup, and the Linux trap loop come from
+The crate is the wasm32 sibling of `rbrix --boot`. It owns a static arena with
+a coalescing free-list allocator, the terminal grid, the framebuffer, the
+read-only 9P shares, and a C ABI (`linux_*`, `term_*`, `scratch_*`). The CPU,
+machine, kernel profiles, ATAGS/DTB setup, and the Linux trap loop come from
 [`ldlt-arm-linux`](https://crates.io/crates/ldlt-arm-linux); the character
 terminal comes from [`lterm`](https://crates.io/crates/lterm).
 
@@ -57,8 +59,9 @@ verification.
 
 ## ABI
 
-The exported names and `ABI_VERSION = 1` are unchanged from the original
-`arm-linux-wasm` module:
+The exported names and `ABI_VERSION = 1` are additive over the original
+`arm-linux-wasm` module; the Brix GPU/host-time exports expose the Brix-on-Linux
+subset display bridge:
 
 ```text
 linux_abi_version()                    -> 1
@@ -76,6 +79,10 @@ term_input(len)/term_paste(len)
 term_render()/term_blink(on)/term_text(cap)
 term_take_bel()/term_resize(cols, rows)
 term_fb_ptr()/term_fb_width()/term_fb_height()
+linux_brix_fb_ptr()/linux_brix_fb_width()/linux_brix_fb_height()
+linux_brix_fb_stride()/linux_brix_fb_seq()
+linux_brix_host_time_ms(ms) -> i32
+linux_brix_input_push(kind, mods, code, x, y) -> i32
 ```
 
 ## Provenance

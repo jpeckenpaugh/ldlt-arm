@@ -14,7 +14,7 @@ const DB_NAME = "brix-linux";
 const STORE_NAME = "snapshots";
 const FORMAT_VERSION = 1;
 
-const META_FIELDS = ["kernel", "ram", "clock", "size", "assetVersion"];
+const META_FIELDS = ["variant", "kernel", "ram", "clock", "size", "assetVersion"];
 
 let dbPromise = null;
 

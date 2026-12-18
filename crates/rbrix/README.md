@@ -1,8 +1,13 @@
 # rbrix
 
-**Lodolite Brix** is an ARMv7-A Versatile Express state machine with a native
-Linux runner and a wasm32 browser console. **Rust Brix** (`rbrix`) is the Rust
-implementation, built on the `ldlt-arm` crates.
+**Brix on Linux** is an experiment and subset/build of
+[Lodolite Brix](https://brix.lodolite.studio/), not a replacement for it. The
+full Lodolite Brix web appliance, including its 2p and 4p gaming scenarios,
+lives at <https://brix.lodolite.studio/>.
+
+Brix on Linux runs Linux on an ARMv7-A Versatile Express state machine with a
+native runner and a wasm32 browser console. **Rust Brix** (`rbrix`) is the Rust
+implementation of this subset, built on the `ldlt-arm` crates.
 
 ```sh
 cargo install rbrix

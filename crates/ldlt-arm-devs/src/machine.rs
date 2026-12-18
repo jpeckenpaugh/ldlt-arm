@@ -12,6 +12,7 @@
  * 0x1000_9000  UART0 (PL011)        0x1000, IRQ 37
  * 0x1001_1000  SP804 dual timer     0x1000, IRQ 34
  * 0x1001_5000  virtio-mmio 9P     0x1000, IRQ 47 (stub when no share)
+ * 0x1002_0000  Brix virtual GPU    2 MiB display/input window (no IRQ)
  * 0x1e00_0000  GIC                  0x2000 (CPU iface +0x100, dist +0x1000)
  * ```
  *
@@ -25,6 +26,7 @@ use alloc::vec::Vec;
 use ldlt_arm9p::HostFs;
 use ldlt_arm_core::{Bus, Trap};
 
+use crate::brix_gpu::{BrixGpu, BRIX_GPU_BASE, BRIX_GPU_SIZE};
 use crate::gic::Gic;
 use crate::ram::Ram;
 use crate::sysctl::SysCtrl;
@@ -73,6 +75,7 @@ pub struct Machine {
     timer: Timer,
     gic: Gic,
     virtio9p: Option<Virtio9p>,
+    brix_gpu: BrixGpu,
     now_ns: u64,
     /// Previous state of the timer IRQ line, for rising-edge delivery.
     timer_irq_prev: bool,
@@ -89,6 +92,7 @@ impl Machine {
             timer: Timer::new(),
             gic: Gic::new(),
             virtio9p: None,
+            brix_gpu: BrixGpu::new(),
             now_ns: 0,
             timer_irq_prev: false,
         }
@@ -175,7 +179,15 @@ impl Machine {
         self.uart.rx_ready()
     }
 
-    // -- Device accessors (board/test wiring) -------------------------------
+    /// Borrow the Brix virtual GPU display window.
+    pub fn brix_gpu(&self) -> &BrixGpu {
+        &self.brix_gpu
+    }
+
+    /// Mutably borrow the Brix virtual GPU display window.
+    pub fn brix_gpu_mut(&mut self) -> &mut BrixGpu {
+        &mut self.brix_gpu
+    }
 
     /// Borrow RAM.
     pub fn ram(&self) -> &Ram {
@@ -233,6 +245,15 @@ impl Machine {
     }
 
     // -- Address decoding ---------------------------------------------------
+
+    fn gpu_offset(addr: u32) -> Option<usize> {
+        let relative = addr.checked_sub(BRIX_GPU_BASE)? as usize;
+        if relative < BRIX_GPU_SIZE {
+            Some(relative)
+        } else {
+            None
+        }
+    }
 
     fn decode(addr: u32) -> Option<(Region, u32)> {
         if (SYSREG_BASE..SYSREG_BASE + 0x1000).contains(&addr) {
@@ -293,6 +314,9 @@ impl Machine {
         if (addr as usize) < self.ram.len() {
             return self.ram.read_u8(addr);
         }
+        if let Some(offset) = Self::gpu_offset(addr) {
+            return Ok(self.brix_gpu.read_u8(offset));
+        }
         if let Some((region, offset)) = Self::decode(addr) {
             let word = self.mmio_read(region, offset & !3);
             return Ok((word >> (8 * (offset & 3))) as u8);
@@ -303,6 +327,10 @@ impl Machine {
     fn write8(&mut self, addr: u32, value: u8) -> Result<(), Trap> {
         if (addr as usize) < self.ram.len() {
             return self.ram.write_u8(addr, value);
+        }
+        if let Some(offset) = Self::gpu_offset(addr) {
+            self.brix_gpu.write_u8(offset, value);
+            return Ok(());
         }
         if let Some((region, offset)) = Self::decode(addr) {
             let aligned = offset & !3;
@@ -326,6 +354,9 @@ impl Machine {
         if addr & 1 != 0 {
             return Err(Trap::Unaligned);
         }
+        if let Some(offset) = Self::gpu_offset(addr) {
+            return Ok(self.brix_gpu.read_u16(offset));
+        }
         if let Some((region, offset)) = Self::decode(addr) {
             let word = self.mmio_read(region, offset & !3);
             return Ok((word >> (8 * (offset & 3))) as u16);
@@ -339,6 +370,10 @@ impl Machine {
         }
         if addr & 1 != 0 {
             return Err(Trap::Unaligned);
+        }
+        if let Some(offset) = Self::gpu_offset(addr) {
+            self.brix_gpu.write_u16(offset, value);
+            return Ok(());
         }
         if let Some((region, offset)) = Self::decode(addr) {
             let aligned = offset & !3;
@@ -360,6 +395,9 @@ impl Machine {
             return self.ram.read_u32(addr);
         }
         if addr & 3 == 0 {
+            if let Some(offset) = Self::gpu_offset(addr) {
+                return Ok(self.brix_gpu.read_u32(offset));
+            }
             if let Some((region, offset)) = Self::decode(addr) {
                 return Ok(self.mmio_read(region, offset));
             }
@@ -377,6 +415,10 @@ impl Machine {
             return self.ram.write_u32(addr, value);
         }
         if addr & 3 == 0 {
+            if let Some(offset) = Self::gpu_offset(addr) {
+                self.brix_gpu.write_u32(offset, value);
+                return Ok(());
+            }
             if let Some((region, offset)) = Self::decode(addr) {
                 self.mmio_write(region, offset, value);
                 return Ok(());
@@ -563,6 +605,18 @@ mod tests {
         // virtio-mmio stub never panics and reads zero.
         assert_eq!(m.read_u32(VIRTIO_BASE).unwrap(), 0);
         m.write_u32(VIRTIO_BASE + 0x50, 0xffff_ffff).unwrap();
+        // Brix virtual GPU window routes byte/word accesses to the device.
+        let fb_word = crate::brix_gpu::BRIX_GPU_BASE + crate::brix_gpu::BRIX_GPU_FB_OFFSET as u32;
+        m.write_u32(fb_word, 0x1122_3344).unwrap();
+        assert_eq!(m.read_u32(fb_word).unwrap(), 0x1122_3344);
+        assert_eq!(m.read_u8(fb_word + 1).unwrap(), 0x33);
+        let seq_word = crate::brix_gpu::BRIX_GPU_BASE + 0x20;
+        m.write_u32(seq_word, 9).unwrap();
+        assert_eq!(m.brix_gpu().seq(), 9);
+        assert_eq!(
+            m.read_u32(crate::brix_gpu::BRIX_GPU_BASE + crate::brix_gpu::BRIX_GPU_SIZE as u32),
+            Err(Trap::DataAbort)
+        );
     }
 
     #[test]

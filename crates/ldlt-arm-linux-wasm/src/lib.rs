@@ -40,18 +40,16 @@ extern crate alloc;
 
 use core::alloc::{GlobalAlloc, Layout};
 use core::ptr::{addr_of, addr_of_mut};
-use core::sync::atomic::{AtomicUsize, Ordering};
+use core::sync::atomic::{AtomicBool, AtomicUsize, Ordering};
 
 use ldlt_arm_linux::ldlt_arm9p::HostFs;
 use ldlt_arm_linux::{BlobKind, BootError, RunStatus, Runner, PROFILES};
 use lterm::Terminal;
 
 mod archive_fs;
-mod brix_fs;
 mod demo_fs;
 
 use archive_fs::ArchiveFs;
-use brix_fs::BrixFs;
 use demo_fs::DemoFs;
 
 const ABI_VERSION: u32 = 1;
@@ -95,43 +93,154 @@ type Term = Terminal<COLS, ROWS, SCROLLBACK>;
 #[repr(align(16))]
 struct AllocArena(#[allow(dead_code)] [u8; ARENA_SIZE]);
 static mut ALLOC_ARENA: AllocArena = AllocArena([0; ARENA_SIZE]);
-static ALLOC_NEXT: AtomicUsize = AtomicUsize::new(0);
 
-struct BumpAllocator;
+const BLOCK_HEADER: usize = 16;
+const MIN_BLOCK_SIZE: usize = 32;
+const NO_BLOCK: usize = usize::MAX;
 
-unsafe impl GlobalAlloc for BumpAllocator {
+/// First-fit free-list allocator for the wasm linear-memory arena.
+///
+/// The earlier bump-only allocator only reclaimed the top allocation. The
+/// Linux guest issues many small 9P allocations while Brix polls and repaints,
+/// which leaked tens of MB and eventually exhausted the arena (crashing the
+/// browser tab). Keeping a coalescing free list keeps memory bounded.
+static FREE_HEAD: AtomicUsize = AtomicUsize::new(NO_BLOCK);
+static FREE_INIT: AtomicBool = AtomicBool::new(false);
+
+struct FreeListAllocator;
+
+#[inline]
+fn arena_base() -> *mut u8 {
+    addr_of_mut!(ALLOC_ARENA) as *mut u8
+}
+
+unsafe fn block_write(offset: usize, size: usize, next: usize) {
+    let words = arena_base().add(offset) as *mut usize;
+    words.write(size);
+    words.add(1).write(next);
+}
+
+unsafe fn block_size(offset: usize) -> usize {
+    *(arena_base().add(offset) as *const usize)
+}
+
+unsafe fn block_next(offset: usize) -> usize {
+    *(arena_base().add(offset).add(core::mem::size_of::<usize>()) as *const usize)
+}
+
+unsafe fn block_set_next(offset: usize, next: usize) {
+    let words = arena_base().add(offset) as *mut usize;
+    words.add(1).write(next);
+}
+
+fn ensure_free_list() {
+    if !FREE_INIT.swap(true, Ordering::Relaxed) {
+        // SAFETY: one-time initialization before any allocation is returned.
+        unsafe {
+            block_write(0, ARENA_SIZE, NO_BLOCK);
+        }
+        FREE_HEAD.store(0, Ordering::Relaxed);
+    }
+}
+
+unsafe impl GlobalAlloc for FreeListAllocator {
     unsafe fn alloc(&self, layout: Layout) -> *mut u8 {
-        let align = layout.align();
-        let current = ALLOC_NEXT.load(Ordering::Relaxed);
-        let start = match current.checked_add(align - 1) {
-            Some(value) => value & !(align - 1),
+        if layout.align() > 16 {
+            return core::ptr::null_mut();
+        }
+        ensure_free_list();
+        let payload = layout.size().max(1);
+        let total = match payload
+            .checked_add(BLOCK_HEADER)
+            .and_then(|v| v.checked_add(15))
+        {
+            Some(value) => value & !15,
             None => return core::ptr::null_mut(),
         };
-        let end = match start.checked_add(layout.size()) {
-            Some(value) if value <= ARENA_SIZE => value,
-            _ => return core::ptr::null_mut(),
-        };
-        ALLOC_NEXT.store(end, Ordering::Relaxed);
-        // SAFETY: `start..end` is inside the static arena and the arena base is
-        // 16-byte aligned; wasm32 is single-threaded.
-        unsafe { (addr_of_mut!(ALLOC_ARENA) as *mut u8).add(start) }
+        let total = total.max(MIN_BLOCK_SIZE);
+
+        let mut prev = NO_BLOCK;
+        let mut current = FREE_HEAD.load(Ordering::Relaxed);
+        while current != NO_BLOCK {
+            let size = block_size(current);
+            if size >= total {
+                let next = block_next(current);
+                let remainder = size - total;
+                if remainder >= MIN_BLOCK_SIZE {
+                    let new_offset = current + total;
+                    block_write(new_offset, remainder, next);
+                    if prev == NO_BLOCK {
+                        FREE_HEAD.store(new_offset, Ordering::Relaxed);
+                    } else {
+                        block_set_next(prev, new_offset);
+                    }
+                    block_write(current, total, NO_BLOCK);
+                } else {
+                    if prev == NO_BLOCK {
+                        FREE_HEAD.store(next, Ordering::Relaxed);
+                    } else {
+                        block_set_next(prev, next);
+                    }
+                    block_write(current, size, NO_BLOCK);
+                }
+                return arena_base().add(current + BLOCK_HEADER);
+            }
+            prev = current;
+            current = block_next(current);
+        }
+        core::ptr::null_mut()
     }
 
-    unsafe fn dealloc(&self, ptr: *mut u8, layout: Layout) {
-        let base = addr_of_mut!(ALLOC_ARENA) as usize;
-        let start = ptr as usize;
-        let end = start.saturating_add(layout.size());
-        if start >= base
-            && end <= base + ARENA_SIZE
-            && end == base + ALLOC_NEXT.load(Ordering::Relaxed)
-        {
-            ALLOC_NEXT.store(start - base, Ordering::Relaxed);
+    unsafe fn dealloc(&self, ptr: *mut u8, _layout: Layout) {
+        if ptr.is_null() {
+            return;
+        }
+        let base = arena_base() as usize;
+        let address = ptr as usize;
+        if address < base + BLOCK_HEADER || address >= base + ARENA_SIZE {
+            return;
+        }
+        let offset = address - base - BLOCK_HEADER;
+        if offset & 15 != 0 || offset + BLOCK_HEADER > ARENA_SIZE {
+            return;
+        }
+        let mut size = block_size(offset);
+        if size < MIN_BLOCK_SIZE || offset + size > ARENA_SIZE {
+            return;
+        }
+
+        // Find the predecessor/successor in address-sorted free order.
+        let mut prev = NO_BLOCK;
+        let mut current = FREE_HEAD.load(Ordering::Relaxed);
+        while current != NO_BLOCK && current < offset {
+            prev = current;
+            current = block_next(current);
+        }
+        if current == offset {
+            return; // double free: ignore rather than corrupt the list
+        }
+
+        let mut next = current;
+        if current != NO_BLOCK && offset + size == current {
+            size += block_size(current);
+            next = block_next(current);
+        }
+        if prev != NO_BLOCK && prev + block_size(prev) == offset {
+            let prev_size = block_size(prev);
+            block_write(prev, prev_size + size, next);
+        } else {
+            block_write(offset, size, next);
+            if prev == NO_BLOCK {
+                FREE_HEAD.store(offset, Ordering::Relaxed);
+            } else {
+                block_set_next(prev, offset);
+            }
         }
     }
 }
 
 #[global_allocator]
-static GLOBAL_ALLOCATOR: BumpAllocator = BumpAllocator;
+static GLOBAL_ALLOCATOR: FreeListAllocator = FreeListAllocator;
 
 static mut ASSET: [u8; ASSET_CAP] = [0; ASSET_CAP];
 static mut SHARE: [u8; SHARE_CAP] = [0; SHARE_CAP];
@@ -169,7 +278,7 @@ fn panic(_info: &core::panic::PanicInfo) -> ! {
 
 fn host_fs() -> alloc::boxed::Box<dyn HostFs> {
     let len = SHARE_LEN.load(Ordering::Relaxed);
-    let inner: alloc::boxed::Box<dyn HostFs> = if len > 0 {
+    if len > 0 {
         let data = unsafe { core::slice::from_raw_parts(addr_of!(SHARE) as *const u8, len) };
         match ArchiveFs::parse(data) {
             Ok(fs) => alloc::boxed::Box::new(fs),
@@ -177,8 +286,7 @@ fn host_fs() -> alloc::boxed::Box<dyn HostFs> {
         }
     } else {
         alloc::boxed::Box::new(DemoFs::new())
-    };
-    alloc::boxed::Box::new(BrixFs::new(inner))
+    }
 }
 
 fn new_runner() -> Runner {
@@ -475,7 +583,7 @@ fn prepare_boot() {
         TAIL_LEN = 0;
         ECHO_FIXED = false;
     }
-    brix_fs::reset();
+    runner().reset_brix_gpu();
 }
 
 /// Apply the ARM Linux boot protocol and reset the CPU.
@@ -615,42 +723,51 @@ pub extern "C" fn linux_fault() -> u32 {
 }
 
 // ---------------------------------------------------------------------------
-// Brix framebuffer/input bridge ABI.
+// Brix virtual GPU display bridge ABI.
 // ---------------------------------------------------------------------------
 
-/// Pointer to the static 800x600 RGBA8888 host framebuffer in wasm memory.
+/// Pointer to the Brix virtual GPU 800x600 RGBA8888 framebuffer.
 #[no_mangle]
 pub extern "C" fn linux_brix_fb_ptr() -> *const u8 {
-    brix_fs::fb_ptr()
+    runner().brix_gpu().fb_ptr()
 }
 
 #[no_mangle]
 pub extern "C" fn linux_brix_fb_width() -> u32 {
-    brix_fs::fb_width()
+    runner().brix_gpu().width()
 }
 
 #[no_mangle]
 pub extern "C" fn linux_brix_fb_height() -> u32 {
-    brix_fs::fb_height()
+    runner().brix_gpu().height()
 }
 
 /// Bytes per framebuffer row (800 * 4 = 3200).
 #[no_mangle]
 pub extern "C" fn linux_brix_fb_stride() -> u32 {
-    brix_fs::fb_stride()
+    runner().brix_gpu().stride()
 }
 
-/// Increments after each successful write to `/mnt/share/.brix-fb`.
+/// Guest commit sequence, bumped after Brix completes a frame in VRAM.
 #[no_mangle]
 pub extern "C" fn linux_brix_fb_seq() -> u32 {
-    brix_fs::fb_seq()
+    runner().brix_gpu().seq()
 }
 
-/// Enqueue one 16-byte input event for the guest's `.brix-input` reads.
-/// Drops the oldest queued record if the bounded queue is full.
+/// Publish the JS hypervisor's wall-clock milliseconds into the virtual GPU
+/// window (wrapping `u32`). The guest uses it to pace visual AI delays without
+/// depending on the emulated guest clock.
+#[no_mangle]
+pub extern "C" fn linux_brix_host_time_ms(ms: u32) -> i32 {
+    runner().brix_gpu_mut().set_host_time_ms(ms);
+    0
+}
+
+/// Enqueue one 16-byte input event in the virtual GPU input ring.
+/// Drops the oldest queued record if the bounded ring is full.
 #[no_mangle]
 pub extern "C" fn linux_brix_input_push(kind: i32, mods: i32, code: i32, x: i32, y: i32) -> i32 {
-    brix_fs::input_push(kind, mods, code, x, y);
+    runner().brix_gpu_mut().input_push(kind, mods, code, x, y);
     0
 }
 

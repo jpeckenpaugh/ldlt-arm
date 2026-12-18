@@ -3,8 +3,9 @@
 A deterministic, `no_std` **Versatile Express machine** for an A32 CPU core.
 
 The crate models the board around [`ldlt-arm-core`](https://crates.io/crates/ldlt-arm-core):
-RAM, PL011 UART, SP804 timer, GIC-400, system registers, system controller, and
-an optional virtio-9p transport backed by [`ldlt-arm9p`](https://crates.io/crates/ldlt-arm9p).
+RAM, PL011 UART, SP804 timer, GIC-400, system registers, system controller, an
+optional virtio-9p transport backed by [`ldlt-arm9p`](https://crates.io/crates/ldlt-arm9p),
+and the memory-mapped Brix-on-Linux virtual GPU display/input window at `0x10020000`.
 
 ## Install
 
@@ -40,6 +41,9 @@ unknown offsets read as zero and writes are ignored rather than panicking.
 - GIC-400 interrupt controller.
 - Versatile Express system registers and system controller.
 - Optional virtio-9p device backed by a caller-provided `ldlt_arm9p::HostFs`.
+- Brix-on-Linux virtual GPU display window: an 800x600 RGBA8888 VRAM region, guest
+  commit sequence, and bounded host-to-guest input ring owned by the machine
+  and exposed to the JS hypervisor.
 - `Machine` board model combining the above.
 
 The crate is `no_std` + `alloc`, has no external crate dependencies outside the
@@ -54,8 +58,8 @@ cargo clippy --all-targets -- -D warnings
 cargo build --target wasm32-unknown-unknown
 ```
 
-25 unit tests cover RAM, UART, timer, GIC, sysregs, sysctl, virtio-9p, and the
-machine dispatch path.
+28 unit tests cover RAM, UART, timer, GIC, sysregs, sysctl, virtio-9p, the
+Brix-on-Linux virtual GPU display window, and the machine dispatch path.
 
 ## Lineage
 
