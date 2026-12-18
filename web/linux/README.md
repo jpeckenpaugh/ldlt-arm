@@ -38,7 +38,7 @@ sh web/linux/serve.sh 9000     # custom port
 
 Serve `web/` as the document root so the demo stays at `/linux/`;
 `linux.js` fetches `./linux-machine.wasm`, `./Image-*`, `./initramfs-*`,
-`./vexpress-*.dtb`, and (when present) `./share.bin` relative to that path.
+`./vexpress-*.dtb`, and `./share.bin` relative to that path.
 
 Equivalently, by hand:
 
@@ -54,24 +54,21 @@ python3 -m http.server 8000 --directory web
 | `Image-*.gz` | gzip-compressed kernel `Image` files |
 | `initramfs-*.cpio.gz` | BusyBox 1.38.0 initramfs (gzip; 3.19 rejects LZO) |
 | `vexpress-brix-*.dtb` | Compiled board DTBs |
-| `share.bin` | Optional packed read-only 9P `/mnt/share` tree (see below); not committed |
+| `share.bin` | Packed read-only 9P `/mnt/share` tree (see below) |
 | `linux-machine.wasm` | Built by `build.sh`; not committed |
 
 `linux.js` keeps an `ASSET_VERSION` cache-buster; bump it together with the
 `<script>` query in `index.html` when a kernel/initramfs/DTB/share changes.
 
-### share.bin (optional)
+### share.bin
 
-`share.bin` is a prebuilt 9P archive mounted at `/mnt/share`. It is
-**optional and not committed**. Without it the module uses the built-in
-`DemoFs` (`README` and `hello.txt`), so the demo still boots and CI needs no
-guest rootfs build.
-
-To use a local share, pack a host directory into the archive (see
-`misc/linux-3.19/README.md`) and copy it to `web/linux/share.bin`; the dev
-server then serves it and `linux.js` loads it automatically. Repack it
-whenever the guest share changes. Keep it out of git (it is ignored); the
-Pages deploy carries only the committed kernel assets.
+`share.bin` is the prebuilt 9P archive mounted at `/mnt/share`. It is
+committed for parity with the previous `arm-rs.livive.net` demo and so the
+Pages build serves the same files. It includes `game-appliance`,
+`lodolite-loader`, `mc`, `mcroot/`, `umpire-guest`, and `umpire-play`. If it
+is absent, the module falls back to the built-in `DemoFs` (`README` and
+`hello.txt`), so the demo still boots. Repack it from a host directory when
+the guest share changes (see `misc/linux-3.19/README.md`).
 
 ## Kernel/DTB/initramfs provenance
 
@@ -98,8 +95,8 @@ node scripts/linux-wasm-check.mjs --dir web/linux --kernel 3.19
 ```
 
 Loads the built wasm, boots the selected kernel, waits for the BusyBox prompt,
-and runs a few shell checks. It uses a local `share.bin` when present and the
-built-in `DemoFs` otherwise, so it needs no guest rootfs build.
+and runs a few shell checks. It uses `share.bin` when present and the built-in
+`DemoFs` otherwise, so it needs no guest rootfs build.
 
 ## Deployment
 
