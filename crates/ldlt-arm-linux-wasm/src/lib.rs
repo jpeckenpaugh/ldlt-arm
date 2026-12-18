@@ -24,6 +24,9 @@
 //! term_blink(on)                        cursor blink phase
 //! term_text(cap) -> len                 visible screen as UTF-8 in scratch
 //! term_fb_ptr()/term_fb_width()/term_fb_height()
+//! linux_brix_fb_ptr()/linux_brix_fb_width()/linux_brix_fb_height()
+//! linux_brix_fb_stride()/linux_brix_fb_seq()
+//! linux_brix_input_push(kind, mods, code, x, y) -> i32
 //! ```
 //!
 //! The CPU/machine and the Linux trap loop live in `ldlt-arm-linux`; this crate
@@ -44,9 +47,11 @@ use ldlt_arm_linux::{BlobKind, BootError, RunStatus, Runner, PROFILES};
 use lterm::Terminal;
 
 mod archive_fs;
+mod brix_fs;
 mod demo_fs;
 
 use archive_fs::ArchiveFs;
+use brix_fs::BrixFs;
 use demo_fs::DemoFs;
 
 const ABI_VERSION: u32 = 1;
@@ -78,6 +83,9 @@ const ATAGS_PROFILE: usize = 0;
 const ASSET_DTB: u32 = 0;
 const ASSET_IMAGE: u32 = 1;
 const ASSET_INITRAMFS: u32 = 2;
+
+/// Maximum DTB copied for the initramfs-size patch; all board DTBs are ~3 KiB.
+const DTB_SAVE_CAP: usize = 64 * 1024;
 
 const STATUS_BUDGET: i32 = 0;
 const STATUS_FAULT: i32 = 3;
@@ -128,6 +136,11 @@ static GLOBAL_ALLOCATOR: BumpAllocator = BumpAllocator;
 static mut ASSET: [u8; ASSET_CAP] = [0; ASSET_CAP];
 static mut SHARE: [u8; SHARE_CAP] = [0; SHARE_CAP];
 static SHARE_LEN: AtomicUsize = AtomicUsize::new(0);
+/// Copy of the loaded DTB so `linux,initrd-end` can track a repacked
+/// initramfs (the board DTBs bake the original initramfs byte count).
+static mut DTB_SAVE: [u8; DTB_SAVE_CAP] = [0; DTB_SAVE_CAP];
+static DTB_SAVED_LEN: AtomicUsize = AtomicUsize::new(0);
+static INITRAMFS_LEN: AtomicUsize = AtomicUsize::new(0);
 static mut SCRATCH: [u8; SCRATCH_CAP] = [0; SCRATCH_CAP];
 static mut FB: [u32; FB_W * FB_H] = [0; FB_W * FB_H];
 static mut TERM: Term = Terminal::new();
@@ -156,13 +169,16 @@ fn panic(_info: &core::panic::PanicInfo) -> ! {
 
 fn host_fs() -> alloc::boxed::Box<dyn HostFs> {
     let len = SHARE_LEN.load(Ordering::Relaxed);
-    if len > 0 {
+    let inner: alloc::boxed::Box<dyn HostFs> = if len > 0 {
         let data = unsafe { core::slice::from_raw_parts(addr_of!(SHARE) as *const u8, len) };
-        if let Ok(fs) = ArchiveFs::parse(data) {
-            return alloc::boxed::Box::new(fs);
+        match ArchiveFs::parse(data) {
+            Ok(fs) => alloc::boxed::Box::new(fs),
+            Err(_) => alloc::boxed::Box::new(DemoFs::new()),
         }
-    }
-    alloc::boxed::Box::new(DemoFs::new())
+    } else {
+        alloc::boxed::Box::new(DemoFs::new())
+    };
+    alloc::boxed::Box::new(BrixFs::new(inner))
 }
 
 fn new_runner() -> Runner {
@@ -210,6 +226,125 @@ fn framebuffer() -> &'static mut [u32] {
 // Boot blobs.
 // ---------------------------------------------------------------------------
 
+fn read_be_u32(bytes: &[u8], offset: usize) -> Option<u32> {
+    let end = offset.checked_add(4)?;
+    let b = bytes.get(offset..end)?;
+    Some(u32::from_be_bytes([b[0], b[1], b[2], b[3]]))
+}
+
+/// Update `/chosen`'s `linux,initrd-start`/`linux,initrd-end` in a flattened
+/// device tree. Returns true when at least one matching property was written.
+/// Malformed trees are left untouched.
+fn patch_fdt_initrd(dtb: &mut [u8], start: u32, end: u32) -> bool {
+    fn inner(dtb: &mut [u8], start: u32, end: u32) -> Option<bool> {
+        if read_be_u32(dtb, 0)? != 0xd00d_feed {
+            return Some(false);
+        }
+        let totalsize = read_be_u32(dtb, 4)? as usize;
+        let off_struct = read_be_u32(dtb, 8)? as usize;
+        let off_strings = read_be_u32(dtb, 12)? as usize;
+        let size_strings = read_be_u32(dtb, 32)? as usize;
+        let size_struct = read_be_u32(dtb, 36)? as usize;
+        let end_struct = off_struct.checked_add(size_struct)?;
+        let end_strings = off_strings.checked_add(size_strings)?;
+        if totalsize > dtb.len() || end_struct > totalsize || end_strings > totalsize {
+            return Some(false);
+        }
+
+        let mut pos = off_struct;
+        let mut changed = false;
+        while pos.checked_add(4)? <= end_struct {
+            let token = read_be_u32(dtb, pos)?;
+            pos += 4;
+            match token {
+                1 => {
+                    // FDT_BEGIN_NODE: NUL-terminated name padded to 4 bytes.
+                    let mut nul = pos;
+                    while nul < end_struct && dtb[nul] != 0 {
+                        nul += 1;
+                    }
+                    if nul >= end_struct {
+                        return Some(changed);
+                    }
+                    pos = (nul + 4) & !3;
+                }
+                2 | 4 => {}
+                3 => {
+                    // FDT_PROP: length, name offset into strings block, value.
+                    let len = read_be_u32(dtb, pos)? as usize;
+                    let nameoff = read_be_u32(dtb, pos + 4)? as usize;
+                    pos += 8;
+                    let value_end = pos.checked_add(len)?;
+                    if value_end > end_struct {
+                        return Some(changed);
+                    }
+                    let name_start = off_strings.checked_add(nameoff)?;
+                    if name_start >= end_strings {
+                        return Some(changed);
+                    }
+                    let mut name_end = name_start;
+                    while name_end < end_strings && dtb[name_end] != 0 {
+                        name_end += 1;
+                    }
+                    if name_end >= end_strings {
+                        return Some(changed);
+                    }
+                    let is_start = &dtb[name_start..name_end] == b"linux,initrd-start";
+                    let is_end = &dtb[name_start..name_end] == b"linux,initrd-end";
+                    if (is_start || is_end) && len == 4 {
+                        let bytes = if is_start { start } else { end }.to_be_bytes();
+                        if let Some(slot) = dtb.get_mut(pos..pos + 4) {
+                            slot.copy_from_slice(&bytes);
+                            changed = true;
+                        }
+                    }
+                    pos = (value_end + 3) & !3;
+                }
+                9 => break,
+                _ => return Some(changed),
+            }
+        }
+        Some(changed)
+    }
+    inner(dtb, start, end).unwrap_or(false)
+}
+
+fn save_dtb(bytes: &[u8]) {
+    let len = bytes.len();
+    if len == 0 || len > DTB_SAVE_CAP {
+        DTB_SAVED_LEN.store(0, Ordering::Relaxed);
+        return;
+    }
+    // SAFETY: bounded by DTB_SAVE_CAP and wasm32 is single-threaded.
+    unsafe {
+        let dst = &mut *addr_of_mut!(DTB_SAVE);
+        dst[..len].copy_from_slice(bytes);
+    }
+    DTB_SAVED_LEN.store(len, Ordering::Relaxed);
+}
+
+/// Re-apply the loaded DTB with `linux,initrd-end` matching the actual
+/// initramfs length. The committed DTBs bake the original compressed
+/// initramfs size, which truncates a larger packed image (for example one with
+/// `/usr/bin/brix` installed).
+fn apply_dtb_initrd_patch() {
+    let dtb_len = DTB_SAVED_LEN.load(Ordering::Relaxed);
+    let initramfs_len = INITRAMFS_LEN.load(Ordering::Relaxed);
+    if dtb_len == 0 || initramfs_len == 0 {
+        return;
+    }
+    let start = runner().initramfs_base();
+    let end = start.wrapping_add(initramfs_len as u32);
+    let patched = unsafe {
+        let dtb = core::slice::from_raw_parts_mut(addr_of_mut!(DTB_SAVE) as *mut u8, dtb_len);
+        patch_fdt_initrd(dtb, start, end)
+    };
+    if patched {
+        let dtb = unsafe { core::slice::from_raw_parts(addr_of!(DTB_SAVE) as *const u8, dtb_len) };
+        let _ = runner().load(BlobKind::Dtb, dtb);
+    }
+}
+
 #[no_mangle]
 pub extern "C" fn linux_abi_version() -> u32 {
     ABI_VERSION
@@ -254,7 +389,10 @@ pub extern "C" fn linux_share_load(len: u32) -> i32 {
 #[no_mangle]
 pub extern "C" fn linux_set_initramfs_base(addr: u32) -> i32 {
     match runner().set_initramfs_base(addr) {
-        Ok(()) => 0,
+        Ok(()) => {
+            apply_dtb_initrd_patch();
+            0
+        }
         Err(_) => -1,
     }
 }
@@ -277,7 +415,17 @@ pub extern "C" fn linux_load(kind: u32, len: u32) -> i32 {
     };
 
     match runner().load(kind, data) {
-        Ok(()) => 0,
+        Ok(()) => {
+            if kind == BlobKind::Dtb {
+                save_dtb(data);
+            } else if kind == BlobKind::Initramfs {
+                INITRAMFS_LEN.store(len, Ordering::Relaxed);
+            }
+            if kind == BlobKind::Dtb || kind == BlobKind::Initramfs {
+                apply_dtb_initrd_patch();
+            }
+            0
+        }
         Err(BootError::DtbTooShort | BootError::DtbBadMagic { .. }) => -2,
         Err(_) => -3,
     }
@@ -327,12 +475,14 @@ fn prepare_boot() {
         TAIL_LEN = 0;
         ECHO_FIXED = false;
     }
+    brix_fs::reset();
 }
 
 /// Apply the ARM Linux boot protocol and reset the CPU.
 #[no_mangle]
 pub extern "C" fn linux_boot() -> i32 {
     prepare_boot();
+    apply_dtb_initrd_patch();
     let runner = runner();
     runner.set_profile(PROFILES[DEFAULT_PROFILE]);
     match runner.boot() {
@@ -462,6 +612,46 @@ pub extern "C" fn linux_pc() -> u32 {
 #[no_mangle]
 pub extern "C" fn linux_fault() -> u32 {
     runner_opt().map(|runner| runner.fault_code()).unwrap_or(0)
+}
+
+// ---------------------------------------------------------------------------
+// Brix framebuffer/input bridge ABI.
+// ---------------------------------------------------------------------------
+
+/// Pointer to the static 800x600 RGBA8888 host framebuffer in wasm memory.
+#[no_mangle]
+pub extern "C" fn linux_brix_fb_ptr() -> *const u8 {
+    brix_fs::fb_ptr()
+}
+
+#[no_mangle]
+pub extern "C" fn linux_brix_fb_width() -> u32 {
+    brix_fs::fb_width()
+}
+
+#[no_mangle]
+pub extern "C" fn linux_brix_fb_height() -> u32 {
+    brix_fs::fb_height()
+}
+
+/// Bytes per framebuffer row (800 * 4 = 3200).
+#[no_mangle]
+pub extern "C" fn linux_brix_fb_stride() -> u32 {
+    brix_fs::fb_stride()
+}
+
+/// Increments after each successful write to `/mnt/share/.brix-fb`.
+#[no_mangle]
+pub extern "C" fn linux_brix_fb_seq() -> u32 {
+    brix_fs::fb_seq()
+}
+
+/// Enqueue one 16-byte input event for the guest's `.brix-input` reads.
+/// Drops the oldest queued record if the bounded queue is full.
+#[no_mangle]
+pub extern "C" fn linux_brix_input_push(kind: i32, mods: i32, code: i32, x: i32, y: i32) -> i32 {
+    brix_fs::input_push(kind, mods, code, x, y);
+    0
 }
 
 // ---------------------------------------------------------------------------
