@@ -75,7 +75,7 @@ const ASSETS =
 // Cache-buster for every Linux asset. Bump with the index.html script tag when
 // a kernel/initramfs/DTB/share changes; GitHub Pages serves the old copy for
 // hours.
-const ASSET_VERSION = "20261213l";
+const ASSET_VERSION = "20261218a";
 
 // Terminal viewport choices. The wasm terminal is compiled for 132x50 max.
 const SIZES = {
@@ -220,6 +220,15 @@ const bootTurboToggle = document.getElementById("boot-turbo");
 const sleepButton = document.getElementById("sleep");
 const snapshotButton = document.getElementById("snapshot");
 const clearSnapshotButton = document.getElementById("clear-snapshot");
+const brixPane = document.getElementById("brix-pane");
+const brixCanvas = document.getElementById("brix-screen");
+const brixCtx = brixCanvas ? brixCanvas.getContext("2d") : null;
+const brixPlaceholder = document.getElementById("brix-placeholder");
+const brixMeta = document.getElementById("brix-meta");
+const viewTabs = document.getElementById("view-tabs");
+const tabBrix = document.getElementById("tab-brix");
+const tabTerminal = document.getElementById("tab-terminal");
+const workspace = document.getElementById("workspace");
 
 // Reflect the selected kernel in the title, heading, and selector.
 document.title = `Linux ${KERNEL.label} on Lodolite Brix (wasm32)`;
@@ -312,6 +321,14 @@ let mem = null;
 let fbW = 0;
 let fbH = 0;
 let image = null;
+
+let brixFbW = 0;
+let brixFbH = 0;
+let brixFbStride = 0;
+let brixImage = null;
+let brixLastSeq = null;
+let brixHasFrame = false;
+let brixAvailable = false;
 
 let running = false;
 let booted = false;
@@ -631,6 +648,252 @@ if (keysButton) {
 }
 applyKeysVisibility();
 
+// --- Brix framebuffer appliance -------------------------------------------
+// Brix key/button codes mirror ldlt-brix/web/host.js (the same integer
+// namespace the guest runner decodes from the 9P .brix-input pseudo-file).
+const BRIX_KEY_CODES = {
+  ArrowLeft: 1, ArrowRight: 2, " ": 3,
+  "0": 10, "1": 11, "2": 12, "3": 13, "4": 14,
+  "5": 15, "6": 16, "7": 17, "8": 18, "9": 19,
+  "+": 20, "-": 21, "*": 22, x: 22, X: 22, "/": 23,
+  "=": 24, Enter: 24, Escape: 25, Backspace: 26, ".": 27, ",": 27,
+  f: 30, F: 30, n: 31, N: 31, r: 32, R: 32, Tab: 33,
+  PageUp: 34, "[": 34, PageDown: 35, "]": 35,
+  "{": 36, "<": 36, "}": 37, ">": 37,
+  j: 38, J: 38, k: 39, K: 39, i: 40, I: 40,
+  Home: 41, End: 42, c: 43, C: 43, m: 44, M: 44,
+  ArrowUp: 50, ArrowDown: 51,
+  F9: 60, F10: 61, F5: 62, o: 63, O: 63, d: 64, D: 64,
+};
+const BRIX_MODS = { Shift: 1, Ctrl: 2, Alt: 4, Meta: 8 };
+
+function setView(view) {
+  const next = view === "terminal" ? "terminal" : "brix";
+  if (workspace) workspace.dataset.view = next;
+  if (tabBrix) tabBrix.setAttribute("aria-selected", String(next === "brix"));
+  if (tabTerminal) tabTerminal.setAttribute("aria-selected", String(next === "terminal"));
+  if (next === "terminal") applyFit();
+}
+
+if (tabBrix) tabBrix.addEventListener("click", () => setView("brix"));
+if (tabTerminal) tabTerminal.addEventListener("click", () => setView("terminal"));
+
+function updateBrixMeta() {
+  if (!brixMeta || !brixAvailable) return;
+  const size = `${brixFbW}×${brixFbH}`;
+  brixMeta.textContent = brixHasFrame
+    ? `${size} · live · click to focus`
+    : `${size} · waiting for frame`;
+}
+
+function hasBrixExports(exports) {
+  return Boolean(
+    exports &&
+      typeof exports.linux_brix_fb_ptr === "function" &&
+      typeof exports.linux_brix_fb_width === "function" &&
+      typeof exports.linux_brix_fb_height === "function" &&
+      typeof exports.linux_brix_fb_stride === "function" &&
+      typeof exports.linux_brix_fb_seq === "function",
+  );
+}
+
+function disableBrix() {
+  brixAvailable = false;
+  brixImage = null;
+  brixLastSeq = null;
+  brixHasFrame = false;
+  if (brixPane) brixPane.hidden = true;
+  if (viewTabs) viewTabs.hidden = true;
+  setView("terminal");
+}
+
+function initBrix() {
+  if (!wasm || !hasBrixExports(wasm)) {
+    console.info("Brix framebuffer exports are absent; hiding the Brix pane");
+    disableBrix();
+    return false;
+  }
+  if (!brixCanvas || !brixCtx || typeof brixCtx.createImageData !== "function") {
+    disableBrix();
+    return false;
+  }
+  const width = Number(wasm.linux_brix_fb_width()) || 0;
+  const height = Number(wasm.linux_brix_fb_height()) || 0;
+  const stride = Number(wasm.linux_brix_fb_stride()) || 0;
+  if (
+    width <= 0 ||
+    height <= 0 ||
+    width > 8192 ||
+    height > 8192 ||
+    stride < width * 4
+  ) {
+    console.warn(`Brix framebuffer has invalid geometry ${width}x${height} stride ${stride}`);
+    disableBrix();
+    return false;
+  }
+  brixFbW = width;
+  brixFbH = height;
+  brixFbStride = stride;
+  brixAvailable = true;
+  brixLastSeq = null;
+  brixHasFrame = false;
+  brixCanvas.width = width;
+  brixCanvas.height = height;
+  brixImage = brixCtx.createImageData(width, height);
+  if (brixPane) brixPane.hidden = false;
+  if (viewTabs) viewTabs.hidden = false;
+  if (brixPlaceholder) {
+    brixPlaceholder.hidden = false;
+    brixPlaceholder.textContent = "waiting for Brix…";
+  }
+  updateBrixMeta();
+  setView("brix");
+  renderBrix();
+  return true;
+}
+
+function resetBrix() {
+  if (!brixAvailable) return;
+  brixLastSeq = null;
+  brixHasFrame = false;
+  if (brixPlaceholder) {
+    brixPlaceholder.hidden = false;
+    brixPlaceholder.textContent = "waiting for Brix…";
+  }
+  updateBrixMeta();
+}
+
+function hasNonZeroBytes(bytes) {
+  for (let i = 0; i < bytes.length; i += 1) {
+    if (bytes[i] !== 0) return true;
+  }
+  return false;
+}
+
+function renderBrix() {
+  if (!brixAvailable || !wasm || !mem || !brixCtx || !brixImage) return false;
+  let seq;
+  try {
+    seq = wasm.linux_brix_fb_seq() >>> 0;
+  } catch {
+    return false;
+  }
+  if (seq === brixLastSeq) return false;
+  brixLastSeq = seq;
+
+  const ptr = wasm.linux_brix_fb_ptr() >>> 0;
+  const width = brixFbW;
+  const height = brixFbH;
+  const stride = brixFbStride;
+  const rowBytes = width * 4;
+  const bytesNeeded = stride * (height - 1) + rowBytes;
+  if (ptr + bytesNeeded > mem.buffer.byteLength) return false;
+  const src = new Uint8Array(mem.buffer, ptr, bytesNeeded);
+  const contiguous = stride === rowBytes;
+
+  if (!brixHasFrame) {
+    let nonEmpty = false;
+    if (contiguous) {
+      nonEmpty = hasNonZeroBytes(src);
+    } else {
+      for (let y = 0; y < height; y += 1) {
+        if (hasNonZeroBytes(src.subarray(y * stride, y * stride + rowBytes))) {
+          nonEmpty = true;
+          break;
+        }
+      }
+    }
+    if (!nonEmpty) return false;
+  }
+
+  if (contiguous) {
+    brixImage.data.set(src);
+  } else {
+    for (let y = 0; y < height; y += 1) {
+      brixImage.data.set(
+        src.subarray(y * stride, y * stride + rowBytes),
+        y * rowBytes,
+      );
+    }
+  }
+  brixCtx.putImageData(brixImage, 0, 0);
+  if (!brixHasFrame) {
+    brixHasFrame = true;
+    if (brixPlaceholder) brixPlaceholder.hidden = true;
+    updateBrixMeta();
+  }
+  return true;
+}
+
+function pushBrixInput(kind, mods = 0, code = 0, x = 0, y = 0) {
+  if (
+    !brixAvailable ||
+    !running ||
+    !wasm ||
+    typeof wasm.linux_brix_input_push !== "function"
+  ) {
+    return false;
+  }
+  wakeFromSleep();
+  lastInputAt = performance.now();
+  wasm.linux_brix_input_push(kind, mods, code, x, y);
+  wake();
+  return true;
+}
+
+function brixMods(event) {
+  return (
+    (event.shiftKey ? BRIX_MODS.Shift : 0) |
+    (event.ctrlKey ? BRIX_MODS.Ctrl : 0) |
+    (event.altKey ? BRIX_MODS.Alt : 0) |
+    (event.metaKey ? BRIX_MODS.Meta : 0)
+  );
+}
+
+function brixPoint(event) {
+  const rect = brixCanvas.getBoundingClientRect();
+  const width = brixFbW || 800;
+  const height = brixFbH || 600;
+  if (rect.width <= 0 || rect.height <= 0) return { x: 0, y: 0 };
+  const x = Math.floor(((event.clientX - rect.left) / rect.width) * width);
+  const y = Math.floor(((event.clientY - rect.top) / rect.height) * height);
+  return {
+    x: Math.max(0, Math.min(width - 1, x)),
+    y: Math.max(0, Math.min(height - 1, y)),
+  };
+}
+
+if (brixCanvas) {
+  brixCanvas.addEventListener("keydown", (event) => {
+    if (!brixAvailable) return;
+    const code = BRIX_KEY_CODES[event.key];
+    if (code === undefined) return;
+    event.preventDefault();
+    event.stopPropagation();
+    pushBrixInput(1, brixMods(event), code, 0, 0);
+  });
+  brixCanvas.addEventListener("pointerdown", (event) => {
+    if (!brixAvailable || (event.pointerType === "mouse" && event.button !== 0)) return;
+    event.preventDefault();
+    try {
+      brixCanvas.focus({ preventScroll: true });
+    } catch {
+      brixCanvas.focus();
+    }
+    const { x, y } = brixPoint(event);
+    pushBrixInput(3, 0, 0, x, y);
+  });
+  brixCanvas.addEventListener("pointermove", (event) => {
+    if (!brixAvailable) return;
+    const { x, y } = brixPoint(event);
+    pushBrixInput(2, 0, 0, x, y);
+  });
+  brixCanvas.addEventListener("pointerleave", () => {
+    if (!brixAvailable) return;
+    pushBrixInput(4, 0, 0, 0, 0);
+  });
+}
+
 function updateQuery() {
   const url = new URL(location.href);
   if (sizeKey === DEFAULT_SIZE) url.searchParams.delete("size");
@@ -655,7 +918,10 @@ function applyFit() {
     return;
   }
   const top = stage.getBoundingClientRect().top;
-  const maxW = Math.max(200, Math.min(window.innerWidth - 32, 1040));
+  const pane = stage.parentElement;
+  const paneWidth = pane ? pane.clientWidth : 0;
+  const availableWidth = paneWidth > 0 ? paneWidth : Math.min(window.innerWidth - 32, 1040);
+  const maxW = Math.max(200, Math.min(availableWidth, 1040));
   const maxH = Math.max(120, window.innerHeight - top - 32);
   const scale = Math.max(0.05, Math.min(maxW / fbW, maxH / fbH));
   const width = Math.max(1, Math.floor(fbW * scale));
@@ -782,6 +1048,7 @@ async function boot() {
   wasm = instance.exports;
   mem = wasm.memory;
   if (!mem) throw new Error("wasm module did not export memory");
+  initBrix();
 
   booted = false;
   asleep = false;
@@ -829,11 +1096,13 @@ async function boot() {
         booted = true;
         asleep = false;
         updateSleepUI();
+        resetBrix();
         // A restored terminal may arrive with its dirty flag clear; toggle the
         // cursor once so term_render repaints the whole visible screen.
         if (typeof wasm.term_blink === "function") wasm.term_blink(1);
         syncCanvas();
         blit();
+        renderBrix();
         lastOutputAt = lastInputAt = performance.now();
         lastOutputSeq = wasm.linux_output_seq?.() ?? 0;
         setStatus("restored snapshot · click the terminal and type", true);
@@ -1131,6 +1400,7 @@ function pump() {
   ) {
     wasm.linux_run(IDLE_STEP);
     blit();
+    renderBrix();
     report(STATUS_BUDGET);
     idleTimer = setTimeout(() => {
       idleTimer = 0;
@@ -1166,6 +1436,7 @@ function pump() {
     blit();
     lastBlitAt = now;
   }
+  renderBrix();
   report(status);
 
   if (status === STATUS_FAULT) {
@@ -1273,6 +1544,7 @@ function keyToBytes(event) {
 }
 
 window.addEventListener("keydown", (event) => {
+  if (event.target === brixCanvas || document.activeElement === brixCanvas) return;
   if (!running) return;
   wakeFromSleep();
   // The hidden terminal input owns its own key path; the header controls keep
@@ -1297,6 +1569,7 @@ window.addEventListener("keydown", (event) => {
 // Works for paste on the canvas, the hidden input, and anywhere else on the
 // page. The input is empty after every keystroke, so no duplicate insertion.
 window.addEventListener("paste", (event) => {
+  if (event.target === brixCanvas || document.activeElement === brixCanvas) return;
   if (!running) return;
   const text = event.clipboardData?.getData("text");
   if (!text) return;
@@ -1311,6 +1584,7 @@ boot().catch((error) => {
   running = false;
   asleep = false;
   updateSleepUI();
+  disableBrix();
   setStatus("failed to start");
   faultEl.textContent = String(error.message || error);
 });
