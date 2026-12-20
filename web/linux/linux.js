@@ -104,7 +104,7 @@ const ASSETS =
 // Cache-buster for every Linux asset. Bump with the index.html script tag when
 // a kernel/initramfs/DTB/share changes; GitHub Pages serves the old copy for
 // hours.
-const ASSET_VERSION = "20261218j";
+const ASSET_VERSION = "20261220a";
 
 // Terminal viewport choices. The wasm terminal is compiled for 132x50 max.
 const SIZES = {

@@ -153,6 +153,13 @@ EOF
         CONFIG_PREFIX="$initramfs_root" install >/dev/null )
     # BusyBox installs setsid under /usr/bin.
     ln -sf busybox "$initramfs_root/bin/setsid"
+    # Basic static devices and group database needed by common tools (dd,
+    # groups, /dev/urandom readers).
+    mkdir -p "$initramfs_root/dev" "$initramfs_root/etc"
+    [ -e "$initramfs_root/dev/zero" ] || mknod -m 0666 "$initramfs_root/dev/zero" c 1 5
+    [ -e "$initramfs_root/dev/random" ] || mknod -m 0666 "$initramfs_root/dev/random" c 1 8
+    [ -e "$initramfs_root/dev/urandom" ] || mknod -m 0666 "$initramfs_root/dev/urandom" c 1 9
+    [ -f "$initramfs_root/etc/group" ] || printf 'root:x:0:\n' > "$initramfs_root/etc/group"
     find . -print | LC_ALL=C sort | cpio -o -H newc --quiet \
         | gzip -9 -n > "$OUT/initramfs-$KVER.cpio.gz"
 )

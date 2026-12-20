@@ -88,13 +88,20 @@ release), replacing the stock 1.20.2 binary from 2012. It is:
 - built with the musl `arm-linux-musleabi` cross toolchain (GCC 11.2.1),
 - static, EABI soft-float, large-file support, non-PIE,
 - compiled with BusyBox's size-optimized `-Oz` path and stripped,
-- built with the console/network toolbox (133 applets: `vi`, `less`, `clear`,
-  `top`, `sed`, `awk`, `find`, `tar`, `wget`, `nc`, …), with a usable ash:
-  job control, aliases, tab completion, history, and POSIX `$((...))` math.
+- built with the console/network toolbox (179 applets, including `vi`,
+  `less`, `clear`, `top`, `sed`, `awk`, `find`, `tar`, `wget`, `nc`, `dd`,
+  `split`, `flock`, `bc`, `dc`, `ar`, compression helpers, and additional
+  checksum/text tools), with a usable ash: job control, aliases, tab
+  completion, history, and POSIX `$((...))` math.
+- configured with richer applet features: full `ls` sorting/color/timestamps,
+  `grep -E/-F/-C`, `xargs -0/-I/-P`, `tail -f`/`head -c`/suffix `sleep`,
+  `tr` classes, decompression aliases, and `bash` as an ash compatibility
+  symlink.
 
-The resulting binary is **636,264 bytes (~621 KiB)**; the gzip initramfs is
-**359,282 bytes**. The stock `/init`, device nodes, and
-directory layout are preserved. `make install` recreates the applet links, and
+The resulting binary is **714,088 bytes (~697 KiB)**; the generic gzip
+initramfs is **403,105 bytes**. The stock `/init` and directory layout are
+preserved; `/dev/zero`, `/dev/random`, `/dev/urandom`, and `/etc/group` are
+added for common tools. `make install` recreates the applet links, and
 `/bin/setsid` is added because the stock `/init` calls it by that path.
 
 Pinned sources:
