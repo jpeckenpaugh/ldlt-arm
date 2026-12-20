@@ -520,10 +520,9 @@ fn run_loop(mut runner: Runner, opts: &BootOptions, user_net: Option<UserNet>) -
         let _ = drain_uart(&mut runner, &mut stdout, &mut tail);
     }
 
-    print_summary(&runner, &tail);
-
     match stop_reason {
         StopReason::Marker(Marker::Shell) => {
+            print_summary(&runner, &tail);
             eprintln!("rbrix: guest shell reached");
             0
         }
@@ -532,7 +531,7 @@ fn run_loop(mut runner: Runner, opts: &BootOptions, user_net: Option<UserNet>) -
             0
         }
         StopReason::UserDetach => {
-            eprintln!("rbrix: detaching (guest exit was not forwarded)");
+            eprintln!("rbrix: detached");
             0
         }
         StopReason::Marker(Marker::PowerDown) | StopReason::Marker(Marker::SystemHalted) => {
@@ -540,10 +539,14 @@ fn run_loop(mut runner: Runner, opts: &BootOptions, user_net: Option<UserNet>) -
             0
         }
         StopReason::Marker(Marker::Panic) => {
+            print_summary(&runner, &tail);
             eprintln!("rbrix: guest kernel panic");
             EXIT_GUEST_FAULT
         }
-        StopReason::StepLimit => EXIT_GUEST_FAULT,
+        StopReason::StepLimit => {
+            print_summary(&runner, &tail);
+            EXIT_GUEST_FAULT
+        }
     }
 }
 
@@ -679,13 +682,43 @@ fn print_summary(runner: &Runner, tail: &[u8]) {
     eprintln!("  pc:    {:#010x}", runner.pc());
     eprintln!("  cpsr:  {:#010x}", runner.cpsr());
     eprintln!("  traps: {}", runner.counts().summary());
-    let text = String::from_utf8_lossy(tail);
-    let text = text.trim_end();
-    if text.is_empty() {
+    let last_line = clean_tail_line(tail);
+    if last_line.is_empty() {
         eprintln!("  uart:  (no output)");
     } else {
-        let last_line = text.lines().last().unwrap_or("");
         eprintln!("  uart (last line): {:?}", last_line);
+    }
+}
+
+/// Keep the summary's UART excerpt readable even when the guest was drawing a
+/// full-screen TUI with ANSI cursor positioning.
+fn clean_tail_line(tail: &[u8]) -> String {
+    let text = String::from_utf8_lossy(tail);
+    let line = text.lines().last().unwrap_or("");
+    let mut out = String::new();
+    let mut chars = line.chars().peekable();
+    while let Some(ch) = chars.next() {
+        if ch == '\x1b' {
+            if chars.peek() == Some(&'[') {
+                chars.next();
+                for next in chars.by_ref() {
+                    if ('@'..='~').contains(&next) {
+                        break;
+                    }
+                }
+            } else {
+                let _ = chars.next();
+            }
+        } else if !ch.is_control() {
+            out.push(ch);
+        }
+    }
+    let count = out.chars().count();
+    if count > 160 {
+        let tail: String = out.chars().skip(count - 160).collect();
+        format!("...{tail}")
+    } else {
+        out
     }
 }
 
@@ -717,7 +750,7 @@ fn spawn_stdin_reader() -> Receiver<Vec<u8>> {
 
 #[cfg(test)]
 mod tests {
-    use super::at_init_shell_prompt;
+    use super::{at_init_shell_prompt, clean_tail_line};
 
     #[test]
     fn detects_init_shell_prompt() {
@@ -732,5 +765,17 @@ mod tests {
         assert!(!at_init_shell_prompt(b"you> "));
         assert!(!at_init_shell_prompt(b"~ # ls\n"));
         assert!(!at_init_shell_prompt(b""));
+    }
+
+    #[test]
+    fn cleans_summary_tail() {
+        assert_eq!(
+            clean_tail_line(b"\x1b[1;36mOPENCODE\x1b[0m\n\x1b[24;1Hyou> "),
+            "you> "
+        );
+        let long = vec![b'x'; 300];
+        let cleaned = clean_tail_line(&long);
+        assert!(cleaned.starts_with("..."));
+        assert_eq!(cleaned.chars().count(), 163);
     }
 }
