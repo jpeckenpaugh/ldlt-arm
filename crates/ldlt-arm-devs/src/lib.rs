@@ -12,7 +12,8 @@
  * - the SP804 dual timer,
  * - the GIC (distributor + CPU interface),
  * - a legacy virtio-mmio 9P device (when a share is installed)
- *   or a silent virtio-mmio stub otherwise.
+ *   or a silent virtio-mmio stub otherwise,
+ * - an optional legacy virtio-mmio network device (when a MAC is installed).
  *
  * Everything is `no_std` + `alloc` and `#![forbid(unsafe_code)]`.  Device
  * accesses are total: unknown guest-chosen offsets read as zero and writes are
@@ -34,6 +35,7 @@ pub mod sysreg;
 pub mod timer;
 pub mod uart;
 pub mod virtio9p;
+pub mod virtio_net;
 
 #[cfg(test)]
 extern crate std;
@@ -47,3 +49,4 @@ pub use sysreg::SysRegs;
 pub use timer::Timer;
 pub use uart::Uart;
 pub use virtio9p::{Virtio9p, VIRTIO_IRQ};
+pub use virtio_net::{VirtioNet, VIRTIO_NET_IRQ};

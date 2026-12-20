@@ -42,6 +42,7 @@ use ldlt_gpu_protocol::{errno, validate_request};
 
 mod boot;
 mod hostfs;
+mod net;
 
 /// Load addresses matching the VExpress boot layout.
 const DTB_BASE: u32 = 0x0000_0100;
@@ -774,7 +775,7 @@ fn usage(program: &str) {
         "       {} --baremetal FILE [--input FILE] [--max-steps N]",
         program
     );
-    eprintln!("       {} --boot [--root DIR] [--9p DIR] [--9p-tag TAG] [--max-steps N] [--trace-pc [N]] [--realtime] [--trace-irq] [--stop-at-shell] [--atags [--cmdline STR]]", program);
+    eprintln!("       {} --boot [--root DIR] [--9p DIR] [--9p-tag TAG] [--net MODE] [--max-steps N] [--trace-pc [N]] [--realtime] [--trace-irq] [--stop-at-shell] [--atags [--cmdline STR]]", program);
     eprintln!(
         "       {} --gpu-selftest | --gpu-selftest-negative",
         program
@@ -803,6 +804,7 @@ fn usage(program: &str) {
     eprintln!("  --cmdline STR    boot mode: ATAGS command line (requires --atags)");
     eprintln!("  --9p DIR         boot mode: export DIR to the guest");
     eprintln!("  --9p-tag TAG     boot mode: 9P tag (default share)");
+    eprintln!("  --net MODE       boot mode: host network mode (user; default off)");
     eprintln!("  --gpu-selftest   render the host-only 128x128 reference scene and exit");
     eprintln!("  --gpu-selftest-negative  corrupt one command; must exit non-zero");
 }
@@ -828,6 +830,7 @@ fn main() -> ExitCode {
     let mut trace_irq = false;
     let mut stop_at_shell = false;
     let mut share: Option<PathBuf> = None;
+    let mut net: Option<String> = None;
     let mut gpu_selftest = false;
     let mut gpu_selftest_negative = false;
 
@@ -928,6 +931,13 @@ fn main() -> ExitCode {
                     return ExitCode::from(EXIT_ERROR);
                 }
             },
+            "--net" => match args.next() {
+                Some(value) => net = Some(value),
+                None => {
+                    eprintln!("rbrix: --net needs a mode (supported: user)");
+                    return ExitCode::from(EXIT_ERROR);
+                }
+            },
             "-h" | "--help" => {
                 usage(&program);
                 return ExitCode::SUCCESS;
@@ -937,6 +947,13 @@ fn main() -> ExitCode {
                 usage(&program);
                 return ExitCode::from(EXIT_ERROR);
             }
+        }
+    }
+
+    if let Some(mode) = net.as_deref() {
+        if mode != "user" {
+            eprintln!("rbrix: unsupported --net mode {:?} (supported: user)", mode);
+            return ExitCode::from(EXIT_ERROR);
         }
     }
 
@@ -972,6 +989,7 @@ fn main() -> ExitCode {
             share,
             tag,
             stop_at_shell,
+            net,
         };
         return ExitCode::from(boot::run(&options));
     }
@@ -980,6 +998,7 @@ fn main() -> ExitCode {
         || trace_irq
         || stop_at_shell
         || share.is_some()
+        || net.is_some()
         || dtb_path.is_some()
         || image_path.is_some()
         || initramfs_path.is_some()
@@ -989,7 +1008,7 @@ fn main() -> ExitCode {
     {
         eprintln!(
             "rbrix: boot-only options (--trace-pc, --realtime, --trace-irq, \
-             --stop-at-shell, --9p, --9p-tag, --image, --dtb, --initramfs, \
+             --stop-at-shell, --9p, --9p-tag, --net, --image, --dtb, --initramfs, \
              --initramfs-base, --atags, --cmdline) require --boot"
         );
         return ExitCode::from(EXIT_ERROR);

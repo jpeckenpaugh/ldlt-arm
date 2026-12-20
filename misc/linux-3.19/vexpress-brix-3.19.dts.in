@@ -162,6 +162,12 @@
 				reg = <0x15000 0x100>;
 				interrupts = <15>;
 			};
+
+			virtio_net@16000 {
+				compatible = "virtio,mmio";
+				reg = <0x16000 0x100>;
+				interrupts = <16>;
+			};
 		};
 	};
 	dcc {

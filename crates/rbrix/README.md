@@ -27,7 +27,21 @@ rbrix --boot \
   --dtb build/linux-3.19/vexpress-brix-3.19.dtb \
   --initramfs build/linux-3.19/initramfs-3.19.8.cpio.gz \
   --initramfs-base 0x00800000 \
-  --9p ./share --9p-tag share
+  --9p ./share --9p-tag share \
+  --net user
+```
+
+`--net user` attaches a virtio-net NIC backed by a rootless user-mode TCP/ARP
+proxy: the guest NIC has MAC `52:54:00:12:34:56`, the virtual host/gateway is
+`10.0.2.2` (`10.0.2.3` also accepted), and connections to `10.0.2.2:<port>`
+are forwarded to host `127.0.0.1:<port>`. Without `--net` the NIC is absent and
+boot behavior is unchanged. Guest setup:
+
+```sh
+ifconfig eth0 10.0.2.15 netmask 255.255.255.0 up
+route add default gw 10.0.2.2
+wget -O /tmp/hello.txt http://10.0.2.2:8123/hello.txt
+cat /tmp/hello.txt
 ```
 
 When a blob flag is omitted, `--root` (default `.`) is searched for the

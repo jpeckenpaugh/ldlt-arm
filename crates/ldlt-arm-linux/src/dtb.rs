@@ -60,6 +60,92 @@ pub fn patch_dtb_mem(bytes: &mut [u8], mb: u32) -> Result<(), BootError> {
     Err(BootError::DtbMissingMemTier)
 }
 
+fn read_be_u32(bytes: &[u8], offset: usize) -> Option<u32> {
+    let end = offset.checked_add(4)?;
+    let b = bytes.get(offset..end)?;
+    Some(u32::from_be_bytes([b[0], b[1], b[2], b[3]]))
+}
+
+/// Rewrite `/chosen`'s `linux,initrd-start` and `linux,initrd-end` in a
+/// flattened device tree to `start` and `end`.
+///
+/// The committed DTBs bake the original initramfs size, which truncates a
+/// larger repacked initramfs. Returns true when at least one matching
+/// property was written; malformed trees are left untouched.
+pub fn patch_dtb_initrd(dtb: &mut [u8], start: u32, end: u32) -> bool {
+    fn inner(dtb: &mut [u8], start: u32, end: u32) -> Option<bool> {
+        if read_be_u32(dtb, 0)? != DTB_MAGIC {
+            return Some(false);
+        }
+        let totalsize = read_be_u32(dtb, 4)? as usize;
+        let off_struct = read_be_u32(dtb, 8)? as usize;
+        let off_strings = read_be_u32(dtb, 12)? as usize;
+        let size_strings = read_be_u32(dtb, 32)? as usize;
+        let size_struct = read_be_u32(dtb, 36)? as usize;
+        let end_struct = off_struct.checked_add(size_struct)?;
+        let end_strings = off_strings.checked_add(size_strings)?;
+        if totalsize > dtb.len() || end_struct > totalsize || end_strings > totalsize {
+            return Some(false);
+        }
+
+        let mut pos = off_struct;
+        let mut changed = false;
+        while pos.checked_add(4)? <= end_struct {
+            let token = read_be_u32(dtb, pos)?;
+            pos += 4;
+            match token {
+                1 => {
+                    // FDT_BEGIN_NODE: NUL-terminated name padded to 4 bytes.
+                    let mut nul = pos;
+                    while nul < end_struct && dtb[nul] != 0 {
+                        nul += 1;
+                    }
+                    if nul >= end_struct {
+                        return Some(changed);
+                    }
+                    pos = (nul + 4) & !3;
+                }
+                2 | 4 => {}
+                3 => {
+                    // FDT_PROP: length, name offset into strings block, value.
+                    let len = read_be_u32(dtb, pos)? as usize;
+                    let nameoff = read_be_u32(dtb, pos + 4)? as usize;
+                    pos += 8;
+                    let value_end = pos.checked_add(len)?;
+                    if value_end > end_struct {
+                        return Some(changed);
+                    }
+                    let name_start = off_strings.checked_add(nameoff)?;
+                    if name_start >= end_strings {
+                        return Some(changed);
+                    }
+                    let mut name_end = name_start;
+                    while name_end < end_strings && dtb[name_end] != 0 {
+                        name_end += 1;
+                    }
+                    if name_end >= end_strings {
+                        return Some(changed);
+                    }
+                    let is_start = &dtb[name_start..name_end] == b"linux,initrd-start";
+                    let is_end = &dtb[name_start..name_end] == b"linux,initrd-end";
+                    if (is_start || is_end) && len == 4 {
+                        let bytes = if is_start { start } else { end }.to_be_bytes();
+                        if let Some(slot) = dtb.get_mut(pos..pos + 4) {
+                            slot.copy_from_slice(&bytes);
+                            changed = true;
+                        }
+                    }
+                    pos = (value_end + 3) & !3;
+                }
+                9 => break,
+                _ => return Some(changed),
+            }
+        }
+        Some(changed)
+    }
+    inner(dtb, start, end).unwrap_or(false)
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;

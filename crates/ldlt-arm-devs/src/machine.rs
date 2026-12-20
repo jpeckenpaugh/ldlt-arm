@@ -12,6 +12,7 @@
  * 0x1000_9000  UART0 (PL011)        0x1000, IRQ 37
  * 0x1001_1000  SP804 dual timer     0x1000, IRQ 34
  * 0x1001_5000  virtio-mmio 9P     0x1000, IRQ 47 (stub when no share)
+ * 0x1001_6000  virtio-mmio net    0x1000, IRQ 48 (stub when no NIC)
  * 0x1002_0000  Brix virtual GPU    2 MiB display/input window (no IRQ)
  * 0x1e00_0000  GIC                  0x2000 (CPU iface +0x100, dist +0x1000)
  * ```
@@ -34,6 +35,7 @@ use crate::sysreg::SysRegs;
 use crate::timer::Timer;
 use crate::uart::Uart;
 use crate::virtio9p::{Virtio9p, VIRTIO_IRQ};
+use crate::virtio_net::{VirtioNet, VIRTIO_NET_IRQ};
 
 /// Default RAM size: 20 MiB.
 pub const DEFAULT_RAM_SIZE: usize = 20 * 1024 * 1024;
@@ -46,8 +48,10 @@ pub const SYSCTL_BASE: u32 = 0x1000_1000;
 pub const UART0_BASE: u32 = 0x1000_9000;
 /// Dual-timer base.
 pub const TIMER_BASE: u32 = 0x1001_1000;
-/// virtio-mmio stub base.
+/// virtio-mmio 9P base.
 pub const VIRTIO_BASE: u32 = 0x1001_5000;
+/// virtio-mmio network device base.
+pub const VIRTIO_NET_BASE: u32 = 0x1001_6000;
 /// GIC base (CPU interface at +0x100, distributor at +0x1000).
 pub const GIC_BASE: u32 = 0x1e00_0000;
 
@@ -63,6 +67,7 @@ enum Region {
     Uart,
     Timer,
     Virtio,
+    VirtioNet,
     Gic,
 }
 
@@ -75,6 +80,7 @@ pub struct Machine {
     timer: Timer,
     gic: Gic,
     virtio9p: Option<Virtio9p>,
+    virtio_net: Option<VirtioNet>,
     brix_gpu: BrixGpu,
     now_ns: u64,
     /// Previous state of the timer IRQ line, for rising-edge delivery.
@@ -92,6 +98,7 @@ impl Machine {
             timer: Timer::new(),
             gic: Gic::new(),
             virtio9p: None,
+            virtio_net: None,
             brix_gpu: BrixGpu::new(),
             now_ns: 0,
             timer_irq_prev: false,
@@ -109,6 +116,50 @@ impl Machine {
     /// Install (or replace) the virtio-9p backend on an existing machine.
     pub fn install_9p(&mut self, host: Box<dyn HostFs>, tag: &[u8]) {
         self.virtio9p = Some(Virtio9p::new(host, tag));
+    }
+
+    /// Install (or replace) the virtio-net NIC with a persistent MAC address.
+    pub fn install_net(&mut self, mac: [u8; 6]) {
+        self.virtio_net = Some(VirtioNet::new(mac));
+    }
+
+    /// Build a machine with a virtio-net NIC using `mac`.
+    pub fn with_net(ram_size: usize, mac: [u8; 6]) -> Self {
+        let mut machine = Self::new(ram_size);
+        machine.install_net(mac);
+        machine
+    }
+
+    /// Take all Ethernet frames the guest transmitted (virtio net headers
+    /// stripped).  Empty when no NIC is installed.
+    pub fn take_net_tx_frames(&mut self) -> Vec<Vec<u8>> {
+        match self.virtio_net.as_mut() {
+            Some(dev) => dev.drain_tx_frames(),
+            None => Vec::new(),
+        }
+    }
+
+    /// Take the oldest Ethernet frame the guest transmitted, if any.
+    pub fn take_net_tx_frame(&mut self) -> Option<Vec<u8>> {
+        match self.virtio_net.as_mut() {
+            Some(dev) => dev.take_tx_frame(),
+            None => None,
+        }
+    }
+
+    /// Inject one Ethernet frame toward the guest's virtio-net RX queue.
+    /// Returns false when no NIC is installed or no RX buffer is available.
+    pub fn push_net_rx_frame(&mut self, frame: &[u8]) -> bool {
+        let pushed = match self.virtio_net.as_mut() {
+            Some(dev) => dev.push_rx_frame(&mut self.ram, frame),
+            None => false,
+        };
+        if let Some(dev) = self.virtio_net.as_mut() {
+            if dev.take_irq() {
+                self.gic.send_irq(VIRTIO_NET_IRQ);
+            }
+        }
+        pushed
     }
 
     /// Build the default machine (20 MiB RAM).
@@ -266,6 +317,8 @@ impl Machine {
             Some((Region::Timer, addr - TIMER_BASE))
         } else if (VIRTIO_BASE..VIRTIO_BASE + 0x1000).contains(&addr) {
             Some((Region::Virtio, addr - VIRTIO_BASE))
+        } else if (VIRTIO_NET_BASE..VIRTIO_NET_BASE + 0x1000).contains(&addr) {
+            Some((Region::VirtioNet, addr - VIRTIO_NET_BASE))
         } else if (GIC_BASE..GIC_BASE + 0x2000).contains(&addr) {
             Some((Region::Gic, addr - GIC_BASE))
         } else {
@@ -281,6 +334,10 @@ impl Machine {
             Region::Timer => self.timer.read_reg(offset),
             Region::Virtio => match self.virtio9p.as_mut() {
                 Some(dev) => dev.read_reg(offset),
+                None => 0,
+            },
+            Region::VirtioNet => match self.virtio_net.as_mut() {
+                Some(dev) => dev.read_reg(offset, &self.ram),
                 None => 0,
             },
             Region::Gic => self.gic.read_reg(offset),
@@ -303,6 +360,14 @@ impl Machine {
                     dev.write_reg(offset, value, &mut self.ram);
                     if dev.take_irq() {
                         self.gic.send_irq(VIRTIO_IRQ);
+                    }
+                }
+            }
+            Region::VirtioNet => {
+                if let Some(dev) = self.virtio_net.as_mut() {
+                    dev.write_reg(offset, value, &mut self.ram);
+                    if dev.take_irq() {
+                        self.gic.send_irq(VIRTIO_NET_IRQ);
                     }
                 }
             }
@@ -584,6 +649,67 @@ mod tests {
         let mut stub = Machine::new(0x1000);
         assert_eq!(stub.read_u32(VIRTIO_BASE).unwrap(), 0);
         stub.write_u32(VIRTIO_BASE + 0x050, 0xffff_ffff).unwrap();
+    }
+
+    #[test]
+    fn virtio_net_window_routes_and_raises_irq_48() {
+        const MAC: [u8; 6] = [0x52, 0x54, 0x00, 0x12, 0x34, 0x56];
+
+        // Off by default: silent stub, no panic, no host traffic.
+        let mut stub = Machine::new(0x1000);
+        assert_eq!(stub.read_u32(VIRTIO_NET_BASE).unwrap(), 0);
+        stub.write_u32(VIRTIO_NET_BASE + 0x050, 0xffff_ffff)
+            .unwrap();
+        assert!(stub.take_net_tx_frames().is_empty());
+        assert!(stub.take_net_tx_frame().is_none());
+        assert!(!stub.push_net_rx_frame(b"frame"));
+
+        let mut m = Machine::with_net(0x1_0000, MAC);
+        assert_eq!(m.read_u32(VIRTIO_NET_BASE).unwrap(), 0x7472_6976);
+        assert_eq!(m.read_u32(VIRTIO_NET_BASE + 0x008).unwrap(), 1);
+        assert_eq!(m.read_u32(VIRTIO_NET_BASE + 0x034).unwrap(), 256);
+        assert_eq!(m.read_u32(VIRTIO_NET_BASE + 0x100).unwrap(), 0x1200_5452);
+        assert_eq!(m.read_u32(VIRTIO_NET_BASE + 0x104).unwrap(), 0x0001_5634);
+
+        // A notification with no configured queue is harmless and quiet.
+        m.write_u32(VIRTIO_NET_BASE + 0x050, 1).unwrap();
+        assert!(!m.irq_pending());
+
+        // Configure RX queue 0 (one descriptor) and enable IRQ 48 (SPI 16,
+        // ISER1 bit 16).
+        m.write_u32(VIRTIO_NET_BASE + 0x028, 4096).unwrap(); // guest page size
+        m.write_u32(VIRTIO_NET_BASE + 0x030, 0).unwrap(); // queue select RX
+        m.write_u32(VIRTIO_NET_BASE + 0x038, 1).unwrap(); // queue num
+        m.write_u32(VIRTIO_NET_BASE + 0x03c, 0).unwrap(); // queue align
+        m.write_u32(VIRTIO_NET_BASE + 0x040, 1).unwrap(); // queue pfn -> 0x1000
+        m.write_u32(GIC_BASE + 0x1104, 1 << 16).unwrap();
+
+        // Descriptor 0 at 0x1000: writable 256-byte buffer at 0x2000.
+        m.write_u32(0x1000, 0x2000).unwrap();
+        m.write_u32(0x1004, 0).unwrap();
+        m.write_u32(0x1008, 256).unwrap();
+        m.write_u16(0x100c, 2).unwrap(); // DESC_F_WRITE
+        m.write_u16(0x100e, 0).unwrap();
+        // Avail ring at 0x1010: idx = 1, ring[0] = head 0.
+        m.write_u16(0x1014, 0).unwrap();
+        m.write_u16(0x1012, 1).unwrap();
+
+        let frame = b"\xff\xff\xff\xff\xff\xff\x52\x54\x00\x12\x34\x56\x08\x06";
+        assert!(m.push_net_rx_frame(frame));
+        assert!(m.irq_pending());
+        assert_eq!(m.ack_irq(), crate::virtio_net::VIRTIO_NET_IRQ);
+        m.eoi(crate::virtio_net::VIRTIO_NET_IRQ);
+        assert!(!m.irq_pending());
+
+        // 10-byte zero header then the frame at 0x2000.
+        for i in 0..10u32 {
+            assert_eq!(m.read_u8(0x2000 + i).unwrap(), 0);
+        }
+        for (i, b) in frame.iter().enumerate() {
+            assert_eq!(m.read_u8(0x2000 + 10 + i as u32).unwrap(), *b);
+        }
+        // Used idx at 0x1018 + 2 advanced to 1.
+        assert_eq!(m.read_u16(0x101a).unwrap(), 1);
     }
 
     #[test]

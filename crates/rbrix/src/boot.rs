@@ -25,6 +25,7 @@
 //! (1000 ns by default). `--realtime` replaces that timestamp with a monotonic
 //! host clock. Devices and IRQs are sampled every 64 instructions.
 
+use std::collections::VecDeque;
 use std::io::{Read, Write};
 use std::path::PathBuf;
 use std::sync::mpsc::{channel, Receiver, TryRecvError};
@@ -37,6 +38,7 @@ use ldlt_arm_linux::{
 };
 
 use crate::hostfs::StdHostFs;
+use crate::net::UserNet;
 
 /// Guest RAM backing for the machine.
 const RAM_SIZE: usize = 128 * 1024 * 1024;
@@ -55,6 +57,11 @@ const EXIT_ERROR: u8 = 2;
 
 /// Default `--trace-pc` cadence.
 pub const DEFAULT_TRACE_PC_STRIDE: u64 = 1_000_000;
+
+/// Emulated-instruction cadence for host-side network socket polling when
+/// `--net user` is enabled. Frames from the guest are still drained and
+/// queued RX frames are retried on every outer loop slice.
+const NET_POLL_STRIDE: u64 = 8192;
 
 /// Boot-loop configuration from the CLI.
 pub struct BootOptions {
@@ -82,6 +89,9 @@ pub struct BootOptions {
     /// Stop as soon as the guest prints `~ #`. Off by default so scripted gates
     /// can opt in.
     pub stop_at_shell: bool,
+    /// Host network mode (`user` enables the rootless user-mode backend).
+    /// `None` leaves the guest NIC absent.
+    pub net: Option<String>,
 }
 
 struct BlobSpec {
@@ -166,6 +176,27 @@ pub fn run(opts: &BootOptions) -> u8 {
             }
         },
         None => Runner::new(profile, RAM_SIZE),
+    };
+
+    let mut user_net = match opts.net.as_deref() {
+        None => None,
+        Some("user") => {
+            let net = UserNet::new();
+            let mac = net.guest_mac();
+            runner.install_net(mac);
+            eprintln!(
+                "rbrix: net user-mode (guest MAC {:02x}:{:02x}:{:02x}:{:02x}:{:02x}:{:02x})",
+                mac[0], mac[1], mac[2], mac[3], mac[4], mac[5]
+            );
+            Some(net)
+        }
+        Some(other) => {
+            eprintln!(
+                "rbrix: unsupported --net mode {:?} (supported: user)",
+                other
+            );
+            return EXIT_ERROR;
+        }
     };
 
     let initramfs_base = opts.initramfs_base.unwrap_or(profile.initramfs_base);
@@ -277,10 +308,55 @@ pub fn run(opts: &BootOptions) -> u8 {
         }
     );
 
-    run_loop(runner, opts)
+    run_loop(runner, opts, user_net.take())
 }
 
-fn run_loop(mut runner: Runner, opts: &BootOptions) -> u8 {
+/// Host-side network pump for `--net user`.
+struct NetPump {
+    net: UserNet,
+    rx_pending: VecDeque<Vec<u8>>,
+    last_poll: Option<u64>,
+}
+
+impl NetPump {
+    fn new(net: UserNet) -> Self {
+        Self {
+            net,
+            rx_pending: VecDeque::new(),
+            last_poll: None,
+        }
+    }
+
+    /// Move frames in both directions. Draining guest TX and retrying queued
+    /// RX are cheap in-memory operations done every slice; host socket polling
+    /// is throttled to [`NET_POLL_STRIDE`] steps unless the guest transmitted.
+    fn pump(&mut self, runner: &mut Runner, steps: u64) {
+        let mut saw_tx = false;
+        while let Some(frame) = runner.take_net_tx_frame() {
+            self.net.handle_tx_frame(&frame);
+            saw_tx = true;
+        }
+
+        let due = saw_tx
+            || self
+                .last_poll
+                .map_or(true, |last| steps.saturating_sub(last) >= NET_POLL_STRIDE);
+        if due {
+            self.rx_pending.extend(self.net.poll());
+            self.last_poll = Some(steps);
+        }
+
+        while let Some(frame) = self.rx_pending.front() {
+            if !runner.push_net_rx_frame(frame) {
+                break;
+            }
+            self.rx_pending.pop_front();
+        }
+    }
+}
+
+fn run_loop(mut runner: Runner, opts: &BootOptions, user_net: Option<UserNet>) -> u8 {
+    let mut net_pump = user_net.map(NetPump::new);
     let stdin = spawn_stdin_reader();
     let mut stdin_closed = false;
     let start = Instant::now();
@@ -367,6 +443,11 @@ fn run_loop(mut runner: Runner, opts: &BootOptions) -> u8 {
         } else {
             runner.run(chunk)
         };
+
+        if let Some(pump) = net_pump.as_mut() {
+            let now_steps = runner.steps();
+            pump.pump(&mut runner, now_steps);
+        }
 
         for event in runner.take_irq_events() {
             eprintln!(

@@ -178,6 +178,7 @@ pub struct Runner {
     ram_mb: u32,
     initramfs_base: u32,
     initramfs_len: u32,
+    dtb_len: u32,
     ns_per_instruction: u64,
     cmdline: Option<String>,
     steps: u64,
@@ -220,6 +221,7 @@ impl Runner {
             ram_mb: profile.default_ram_mb,
             initramfs_base: profile.initramfs_base,
             initramfs_len: 0,
+            dtb_len: 0,
             ns_per_instruction: NS_PER_INSTRUCTION,
             cmdline: None,
             steps: 0,
@@ -236,6 +238,28 @@ impl Runner {
     /// Replace the machine's 9P host backend.
     pub fn install_9p(&mut self, host: Box<dyn HostFs>, tag: &[u8]) {
         self.machine.install_9p(host, tag);
+    }
+
+    /// Install (or replace) the virtio-net NIC with a persistent MAC address.
+    pub fn install_net(&mut self, mac: [u8; 6]) {
+        self.machine.install_net(mac);
+    }
+
+    /// Take all Ethernet frames the guest transmitted (virtio net headers
+    /// stripped).  Empty when no NIC is installed.
+    pub fn take_net_tx_frames(&mut self) -> Vec<Vec<u8>> {
+        self.machine.take_net_tx_frames()
+    }
+
+    /// Take the oldest Ethernet frame the guest transmitted, if any.
+    pub fn take_net_tx_frame(&mut self) -> Option<Vec<u8>> {
+        self.machine.take_net_tx_frame()
+    }
+
+    /// Inject one Ethernet frame toward the guest's virtio-net RX queue.
+    /// Returns false when no NIC is installed or no RX buffer is available.
+    pub fn push_net_rx_frame(&mut self, frame: &[u8]) -> bool {
+        self.machine.push_net_rx_frame(frame)
     }
 
     /// Clear the Brix virtual GPU display window before a new boot.
@@ -345,6 +369,9 @@ impl Runner {
         if kind == BlobKind::Initramfs {
             self.initramfs_len = bytes.len() as u32;
         }
+        if kind == BlobKind::Dtb {
+            self.dtb_len = bytes.len() as u32;
+        }
         Ok(())
     }
 
@@ -380,6 +407,21 @@ impl Runner {
                 let magic = word.swap_bytes();
                 if magic != dtb::DTB_MAGIC {
                     return Err(BootError::DtbBadMagic { found: magic });
+                }
+                // Keep the DTB initrd handoff in sync with the actually loaded
+                // (possibly repacked) initramfs, matching the wasm host.
+                if self.dtb_len != 0 && self.initramfs_len != 0 {
+                    let start = DTB_BASE as usize;
+                    let end = start + self.dtb_len as usize;
+                    if let Some(dtb_bytes) =
+                        self.machine.ram_mut().as_mut_slice().get_mut(start..end)
+                    {
+                        dtb::patch_dtb_initrd(
+                            dtb_bytes,
+                            self.initramfs_base,
+                            self.initramfs_base.wrapping_add(self.initramfs_len),
+                        );
+                    }
                 }
                 DTB_BASE
             }
@@ -752,6 +794,21 @@ mod tests {
             words.push(word);
         }
         assert_eq!(words, [5, atags::ATAG_CORE]);
+    }
+
+    #[test]
+    fn net_device_is_optional_and_exposed_through_runner() {
+        let mut runner = Runner::new(LINUX_2_6_39_4, RAM);
+        assert!(runner.take_net_tx_frames().is_empty());
+        assert!(runner.take_net_tx_frame().is_none());
+        assert!(!runner.push_net_rx_frame(b"frame"));
+
+        runner.install_net([0x52, 0x54, 0x00, 0x12, 0x34, 0x56]);
+        let base = ldlt_arm_devs::machine::VIRTIO_NET_BASE;
+        assert_eq!(runner.machine.read_u32(base).unwrap(), 0x7472_6976);
+        assert_eq!(runner.machine.read_u32(base + 0x008).unwrap(), 1);
+        // No RX buffer posted yet: injection drops safely.
+        assert!(!runner.push_net_rx_frame(b"frame"));
     }
 
     #[test]
