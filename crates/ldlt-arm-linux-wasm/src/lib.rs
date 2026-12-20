@@ -27,6 +27,9 @@
 //! linux_brix_fb_ptr()/linux_brix_fb_width()/linux_brix_fb_height()
 //! linux_brix_fb_stride()/linux_brix_fb_seq()
 //! linux_brix_input_push(kind, mods, code, x, y) -> i32
+//! linux_net_install()                  install the virtio-net NIC before boot
+//! linux_net_take_tx() -> i32           oldest guest TX frame into scratch (len, 0 none)
+//! linux_net_push_rx(len) -> i32        queue scratch bytes as a guest RX frame
 //! ```
 //!
 //! The CPU/machine and the Linux trap loop live in `ldlt-arm-linux`; this crate
@@ -81,6 +84,9 @@ const ATAGS_PROFILE: usize = 0;
 const ASSET_DTB: u32 = 0;
 const ASSET_IMAGE: u32 = 1;
 const ASSET_INITRAMFS: u32 = 2;
+
+/// Guest Ethernet MAC for the optional wasm virtio-net NIC.
+const GUEST_MAC: [u8; 6] = [0x52, 0x54, 0x00, 0x12, 0x34, 0x56];
 
 /// Maximum DTB copied for the initramfs-size patch; all board DTBs are ~3 KiB.
 const DTB_SAVE_CAP: usize = 64 * 1024;
@@ -804,6 +810,49 @@ pub extern "C" fn term_paste(len: u32) {
 #[inline]
 fn rebased_scratch() -> *const u8 {
     addr_of_mut!(SCRATCH) as *const u8
+}
+
+/// Install the virtio-net NIC. Call before `linux_boot`/`linux_boot_atags` so
+/// the guest kernel probes the device during boot. Returns 0 on success.
+#[no_mangle]
+pub extern "C" fn linux_net_install() -> i32 {
+    runner().install_net(GUEST_MAC);
+    0
+}
+
+/// Copy the oldest Ethernet frame transmitted by the guest into the scratch
+/// buffer. Returns its length, 0 when no TX frame is queued, or -1 if the frame
+/// does not fit in the scratch buffer.
+#[no_mangle]
+pub extern "C" fn linux_net_take_tx() -> i32 {
+    let Some(frame) = runner().take_net_tx_frame() else {
+        return 0;
+    };
+    let len = frame.len();
+    if len > SCRATCH_CAP {
+        return -1;
+    }
+    unsafe {
+        core::ptr::copy_nonoverlapping(frame.as_ptr(), addr_of_mut!(SCRATCH) as *mut u8, len);
+    }
+    len as i32
+}
+
+/// Queue `len` bytes from the scratch buffer toward the guest virtio-net RX
+/// path. Returns 1 when accepted, 0 when the guest has no free RX buffer, and
+/// -1 for an invalid length.
+#[no_mangle]
+pub extern "C" fn linux_net_push_rx(len: u32) -> i32 {
+    let len = len as usize;
+    if len == 0 || len > SCRATCH_CAP {
+        return -1;
+    }
+    let bytes = unsafe { core::slice::from_raw_parts(rebased_scratch(), len) };
+    if runner().push_net_rx_frame(bytes) {
+        1
+    } else {
+        0
+    }
 }
 
 #[no_mangle]

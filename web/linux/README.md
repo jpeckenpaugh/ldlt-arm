@@ -81,6 +81,7 @@ same in both variants.
 | File | Notes |
 | --- | --- |
 | `index.html`, `linux.js`, `snapshot.js` | Demo UI, boot loop, IndexedDB snapshots |
+| `net.js` | Fetch-backed user-mode network for the browser oc.sh test mode |
 | `Image-*.gz` | gzip-compressed kernel `Image` files |
 | `initramfs-*.cpio.gz` | Brix build: BusyBox 1.38.0 + `/usr/bin/brix` + System Manager initramfs (gzip; 3.19 rejects LZO) |
 | `initramfs-*-generic.cpio.gz` | Generic build: original BusyBox 1.38.0 initramfs (gzip); shell only, no Brix/Manager auto-start |
@@ -147,6 +148,24 @@ python3 misc/lodolite-loader/update-share.py \
 ```
 
 Bump `ASSET_VERSION` after replacing `share.bin` so browsers reload it.
+
+### Browser oc.sh test mode
+
+`?opencode=1` on the wasm console boots the generic 3.19 BusyBox initramfs,
+installs the virtio-net NIC, and turns on the JS user-mode network in
+`net.js` (ARP/ICMP plus a browser-`fetch`-backed TCP proxy for guest HTTP
+requests). After the `~ #` prompt appears, the page configures `eth0` as
+`10.0.2.15/24` with gateway `10.0.2.2`, downloads `/tmp/oc.sh` from the host
+relay, and runs it in the serial terminal. Use `&ocui=plain` for linear output.
+The relay is reached through a same-origin dev server:
+
+```sh
+# in the sibling ldlt-brix checkout, with make opencode-relay running:
+make opencode-wasm-serve   # http://localhost:8080/linux/?opencode=1
+```
+
+Snapshots are disabled in this mode since the host network state is not part
+of the emulated machine snapshot.
 
 ## Brix virtual GPU display appliance
 

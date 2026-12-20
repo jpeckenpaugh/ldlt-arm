@@ -16,6 +16,7 @@ import {
   captureSnapshot,
   clearSnapshots,
 } from "./snapshot.js";
+import { UserNet } from "./net.js";
 
 const KERNELS = {
   "2.6": {
@@ -62,7 +63,12 @@ const KERNELS = {
 
 const DEFAULT_KERNEL = "3.19";
 const hasKernel = (key) => Object.prototype.hasOwnProperty.call(KERNELS, key);
-const requestedKernel = new URLSearchParams(location.search).get("kernel");
+const searchParams = new URLSearchParams(location.search);
+// `?opencode=1` boots the generic 3.19 BusyBox initramfs, installs the wasm
+// virtio-net NIC with a browser fetch-backed user-mode network, and auto-runs
+// the host relay's oc.sh in the serial console.
+const OPENCODE = searchParams.get("opencode") === "1";
+const requestedKernel = searchParams.get("kernel");
 const KERNEL_KEY = hasKernel(requestedKernel) ? requestedKernel : DEFAULT_KERNEL;
 const KERNEL = KERNELS[KERNEL_KEY];
 
@@ -83,8 +89,12 @@ const VARIANTS = {
 };
 const DEFAULT_VARIANT = "brix";
 const hasVariant = (key) => Object.prototype.hasOwnProperty.call(VARIANTS, key);
-const requestedVariant = new URLSearchParams(location.search).get("variant");
-const VARIANT_KEY = hasVariant(requestedVariant) ? requestedVariant : DEFAULT_VARIANT;
+const requestedVariant = searchParams.get("variant");
+const VARIANT_KEY = OPENCODE
+  ? "generic"
+  : hasVariant(requestedVariant)
+    ? requestedVariant
+    : DEFAULT_VARIANT;
 const VARIANT = VARIANTS[VARIANT_KEY];
 const HAS_BRIX = VARIANT_KEY === "brix";
 const INITRAMFS_FILE = VARIANT.initramfs(KERNEL);
@@ -104,7 +114,7 @@ const ASSETS =
 // Cache-buster for every Linux asset. Bump with the index.html script tag when
 // a kernel/initramfs/DTB/share changes; GitHub Pages serves the old copy for
 // hours.
-const ASSET_VERSION = "20261220a";
+const ASSET_VERSION = "20261220b";
 
 // Terminal viewport choices. The wasm terminal is compiled for 132x50 max.
 const SIZES = {
@@ -272,7 +282,9 @@ document.title = HAS_BRIX
   : `Generic Linux ${KERNEL.label} on Lodolite ARM (wasm32)`;
 if (versionEl) versionEl.textContent = KERNEL.label;
 if (buildMetaEl) {
-  buildMetaEl.textContent = `${VARIANT.label} · vexpress · ttyAMA0 · BusyBox 1.38.0`;
+  buildMetaEl.textContent = OPENCODE
+    ? "oc.sh browser test · Linux 3.19.8 · ttyAMA0 · BusyBox 1.38.0"
+    : `${VARIANT.label} · vexpress · ttyAMA0 · BusyBox 1.38.0`;
 }
 if (terminalMetaEl) {
   terminalMetaEl.textContent = HAS_BRIX
@@ -400,6 +412,9 @@ let focused = false;
 let rafPending = false;
 let rafId = 0;
 let idleTimer = 0;
+let net = null;
+let netRxPending = [];
+let opencodeStarted = false;
 let lastOutputAt = 0;
 let lastInputAt = 0;
 let lastOutputSeq = 0;
@@ -1146,6 +1161,36 @@ function bytesView(ptr, len) {
   return new Uint8Array(mem.buffer, ptr, len);
 }
 
+// Move Ethernet frames between the wasm virtio-net device and the JS
+// fetch-backed user-mode network. RX frames are retried until the guest has a
+// virtio RX buffer available (rather than silently dropping them).
+function serviceNetwork() {
+  if (!OPENCODE || !net || !wasm) return;
+  for (let i = 0; i < 64; i += 1) {
+    const len = wasm.linux_net_take_tx();
+    if (len <= 0) break;
+    const frame = bytesView(wasm.scratch_ptr(), len).slice();
+    net.handleTxFrame(frame);
+  }
+  const frames = net.poll();
+  if (frames.length) netRxPending.push(...frames);
+  while (netRxPending.length) {
+    const frame = netRxPending[0];
+    if (frame.length > wasm.scratch_cap()) {
+      netRxPending.shift();
+      continue;
+    }
+    bytesView(wasm.scratch_ptr(), frame.length).set(frame);
+    const rc = wasm.linux_net_push_rx(frame.length);
+    if (rc === 1) {
+      netRxPending.shift();
+      continue;
+    }
+    if (rc === 0) break;
+    netRxPending.shift();
+  }
+}
+
 // The DTB carries a fixed-width `mem=NNNM` bootarg. Replace its three digits
 // in place so the guest uses the selected RAM tier without rebuilding the DTB.
 function patchDtbRam(bytes, mb) {
@@ -1187,6 +1232,24 @@ async function boot() {
   }
   const clockRc = wasm.linux_set_time_scale(CLOCKS[clockKey].ns);
   if (clockRc !== 0) throw new Error(`linux_set_time_scale returned ${clockRc}`);
+
+  if (OPENCODE) {
+    if (
+      typeof wasm.linux_net_install !== "function" ||
+      typeof wasm.linux_net_take_tx !== "function" ||
+      typeof wasm.linux_net_push_rx !== "function"
+    ) {
+      throw new Error("wasm module has no browser network bridge");
+    }
+    const netRc = wasm.linux_net_install();
+    if (netRc !== 0) throw new Error(`linux_net_install returned ${netRc}`);
+    net = new UserNet({
+      baseUrl: location.origin,
+      onActivity: () => {
+        if (running) wake();
+      },
+    });
+  }
 
   if (KERNEL.mode === "atags") {
     if (typeof wasm.linux_set_ram_mb !== "function") {
@@ -1337,6 +1400,7 @@ function snapshotMeta() {
 }
 
 function snapshotIsSupported() {
+  if (OPENCODE) return false;
   try {
     return snapshotSupported();
   } catch (error) {
@@ -1498,6 +1562,21 @@ function sawShellPrompt() {
   return /(^|\n)\s*~\s*#\s*$/.test(text);
 }
 
+function maybeStartOpencode() {
+  if (!OPENCODE || !booted || opencodeStarted) return;
+  opencodeStarted = true;
+  const ui = searchParams.get("ocui") === "plain" ? "plain" : "tui";
+  const cmd =
+    "ifconfig eth0 10.0.2.15 netmask 255.255.255.0 up && " +
+    "route add default gw 10.0.2.2 && " +
+    "wget -q -T 900 -O /tmp/oc.sh http://10.0.2.2:8765/oc.sh && " +
+    "chmod +x /tmp/oc.sh && " +
+    `OC_AGENT=1 OC_UI=${ui} OC_TRANSPORT=stream /tmp/oc.sh\r`;
+  send(encoder.encode(cmd));
+  setStatus("starting oc.sh…", true);
+  statusHoldUntil = performance.now() + 6000;
+}
+
 function pollBootPrompt(now) {
   if (booted) return;
   if (now - lastPromptPollAt < BOOT_PROMPT_POLL_MS) return;
@@ -1510,12 +1589,14 @@ function pollBootPrompt(now) {
     `running · ${SPEEDS[speedKey].label} speed · click the terminal and type`,
     true,
   );
+  maybeStartOpencode();
 }
 
 function pump() {
   if (!running || asleep) return;
   const frameStart = performance.now();
   pushBrixHostTime(frameStart);
+  serviceNetwork();
 
   const seq = wasm.linux_output_seq();
   if (seq !== lastOutputSeq) {
@@ -1533,10 +1614,13 @@ function pump() {
   // boot that happens to pause for more than two seconds between messages.
   if (
     booted &&
+    !(net && net.needsAttention()) &&
     frameStart - lastOutputAt > IDLE_AFTER_MS &&
     frameStart - lastInputAt > IDLE_AFTER_MS
   ) {
+    serviceNetwork();
     wasm.linux_run(IDLE_STEP);
+    serviceNetwork();
     blit();
     renderBrix(frameStart);
     report(STATUS_BUDGET);
@@ -1554,7 +1638,9 @@ function pump() {
 
   do {
     const t0 = performance.now();
+    serviceNetwork();
     status = wasm.linux_run(chunk);
+    serviceNetwork();
     const dt = Math.max(0.05, performance.now() - t0);
     // Aim each slice at the selected budget so typing stays responsive.
     if (slices < 2) {
