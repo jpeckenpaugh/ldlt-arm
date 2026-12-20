@@ -365,6 +365,7 @@ fn run_loop(mut runner: Runner, opts: &BootOptions, user_net: Option<UserNet>) -
     let mut tail: Vec<u8> = Vec::with_capacity(UART_TAIL);
 
     let mut shell_seen = false;
+    let mut shell_prompt_ready = false;
     let mut panic_at: Option<u64> = None;
     let mut stdin_line: Vec<u8> = Vec::new();
     runner.set_irq_trace(opts.trace_irq);
@@ -386,8 +387,10 @@ fn run_loop(mut runner: Runner, opts: &BootOptions, user_net: Option<UserNet>) -
         // Host input -> UART RX. Never blocks the guest. Input latency of a few
         // hundred simulated microseconds is irrelevant, so batch it with the
         // device poll instead of taking a channel lock every instruction. Lines
-        // are forwarded whole; a bare `exit` detaches from the emulator instead
-        // of killing guest PID 1 (which would print a kernel panic).
+        // are forwarded whole. A bare `exit` at the base init shell prompt
+        // detaches from the emulator instead of killing guest PID 1; when
+        // another interactive program (oc.sh, a nested /shell, etc.) is
+        // running, forward `exit` to it normally.
         if !stdin_closed && steps % POLL_STRIDE == 0 {
             let mut detach = false;
             loop {
@@ -395,8 +398,11 @@ fn run_loop(mut runner: Runner, opts: &BootOptions, user_net: Option<UserNet>) -
                     Ok(bytes) => {
                         for &byte in &bytes {
                             if byte == b'\n' {
-                                if forward_stdin_line(&stdin_line, &mut runner) {
+                                if forward_stdin_line(&stdin_line, &mut runner, shell_prompt_ready)
+                                {
                                     detach = true;
+                                } else {
+                                    shell_prompt_ready = false;
                                 }
                                 stdin_line.clear();
                             } else {
@@ -456,7 +462,11 @@ fn run_loop(mut runner: Runner, opts: &BootOptions, user_net: Option<UserNet>) -
             );
         }
 
-        if let Some(marker) = drain_uart(&mut runner, &mut stdout, &mut tail) {
+        let (marker, wrote_uart) = drain_uart(&mut runner, &mut stdout, &mut tail);
+        if wrote_uart {
+            shell_prompt_ready = at_init_shell_prompt(&tail);
+        }
+        if let Some(marker) = marker {
             // A trap-stopping fault can produce output in the same slice; report
             // the fault first so the summary reflects the stopping state.
             if status == RunStatus::Fault {
@@ -507,7 +517,7 @@ fn run_loop(mut runner: Runner, opts: &BootOptions, user_net: Option<UserNet>) -
 
     // Final drain so nothing is lost.
     if !matches!(stop_reason, StopReason::Marker(_)) {
-        drain_uart(&mut runner, &mut stdout, &mut tail);
+        let _ = drain_uart(&mut runner, &mut stdout, &mut tail);
     }
 
     print_summary(&runner, &tail);
@@ -544,9 +554,10 @@ enum StopReason {
 }
 
 /// Forward one complete stdin line to the guest UART. Returns true when the
-/// line requests a host-side detach (`exit`/`logout`) so the guest never sees
-/// the PID-1-killing command.
-fn forward_stdin_line(line: &[u8], runner: &mut Runner) -> bool {
+/// guest is sitting at the base init shell prompt and the line requests a
+/// host-side detach (`exit`/`logout`) so the guest never sees the
+/// PID-1-killing command. Other prompts receive the line unchanged.
+fn forward_stdin_line(line: &[u8], runner: &mut Runner, at_base_shell: bool) -> bool {
     let start = line
         .iter()
         .position(|byte| !byte.is_ascii_whitespace())
@@ -556,12 +567,20 @@ fn forward_stdin_line(line: &[u8], runner: &mut Runner) -> bool {
         .rposition(|byte| !byte.is_ascii_whitespace())
         .map_or(start, |index| index + 1);
     let trimmed = &line[start..end];
-    if trimmed == b"exit" || trimmed == b"logout" {
+    if at_base_shell && (trimmed == b"exit" || trimmed == b"logout") {
         return true;
     }
     runner.push_console_input(line);
     runner.push_console_input(b"\n");
     false
+}
+
+/// True when recent guest output ends at the initramfs `/init` shell prompt
+/// (`PS1='~ # '`). Nested shells and oc.sh have different prompts, so bare
+/// `exit` should be delivered to those programs instead of detaching rbrix.
+fn at_init_shell_prompt(tail: &[u8]) -> bool {
+    let text = String::from_utf8_lossy(tail);
+    text.trim_end().ends_with("~ #")
 }
 
 fn report_fault(runner: &Runner) {
@@ -616,11 +635,12 @@ fn report_fault(runner: &Runner) {
 // ---------------------------------------------------------------------------
 
 /// Drain UART TX to stdout, keeping a short tail for marker scanning.
+/// Returns the detected marker (if any) and whether new UART bytes arrived.
 fn drain_uart(
     runner: &mut Runner,
     stdout: &mut std::io::Stdout,
     tail: &mut Vec<u8>,
-) -> Option<Marker> {
+) -> (Option<Marker>, bool) {
     let mut wrote = false;
     runner.drain_uart(|bytes| {
         wrote = true;
@@ -631,16 +651,17 @@ fn drain_uart(
     if !wrote {
         // Hot path: no output means nothing new to scan. Doing the marker scan
         // unconditionally made the per-instruction cost dominate the boot.
-        return None;
+        return (None, false);
     }
     if tail.len() > UART_TAIL {
         let excess = tail.len() - UART_TAIL;
         tail.drain(..excess);
     }
 
-    MARKERS
+    let marker = MARKERS
         .into_iter()
-        .find(|marker| contains(tail, marker.text().as_bytes()))
+        .find(|marker| contains(tail, marker.text().as_bytes()));
+    (marker, true)
 }
 
 fn contains(haystack: &[u8], needle: &[u8]) -> bool {
@@ -692,4 +713,24 @@ fn spawn_stdin_reader() -> Receiver<Vec<u8>> {
         }
     });
     rx
+}
+
+#[cfg(test)]
+mod tests {
+    use super::at_init_shell_prompt;
+
+    #[test]
+    fn detects_init_shell_prompt() {
+        assert!(at_init_shell_prompt(b"boot output\n~ # "));
+        assert!(at_init_shell_prompt(b"~ #"));
+        assert!(at_init_shell_prompt(b"\x1b[?1049l~ # "));
+    }
+
+    #[test]
+    fn ignores_nested_shell_and_oc_prompts() {
+        assert!(!at_init_shell_prompt(b"oc-shell[/root/work] # "));
+        assert!(!at_init_shell_prompt(b"you> "));
+        assert!(!at_init_shell_prompt(b"~ # ls\n"));
+        assert!(!at_init_shell_prompt(b""));
+    }
 }
