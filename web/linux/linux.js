@@ -16,7 +16,7 @@ import {
   captureSnapshot,
   clearSnapshots,
 } from "./snapshot.js";
-import { UserNet } from "./net.js?v=20261221d";
+import { UserNet } from "./net.js?v=20261221e";
 
 const KERNELS = {
   "2.6": {
@@ -83,6 +83,8 @@ const KERNEL = KERNELS[KERNEL_KEY];
 // daemon auto-starting; `?variant=alpine` boots the Alpine Linux initramfs on
 // kernel 3.19 with the browser user-mode network enabled for apk. Brix is the
 // default for bare /linux/ links; Alpine falls back to generic on other kernels.
+// `?opencode=1` defaults to generic (the oc.sh browser test mode) and can be
+// combined with `?variant=alpine` to run oc.sh on the Alpine rootfs.
 const VARIANTS = {
   brix: {
     label: "Brix on Linux · Brix Desktop + Lodolite System Manager",
@@ -107,7 +109,12 @@ const variantSupportsKernel = (variantKey, kernelKey) =>
   (kernelKey === ALPINE_KERNEL && Boolean(KERNELS[kernelKey]?.initramfsAlpine));
 const requestedVariant = searchParams.get("variant");
 function resolveVariantKey() {
-  if (OPENCODE) return "generic";
+  if (OPENCODE) {
+    if (requestedVariant === "alpine" && variantSupportsKernel("alpine", KERNEL_KEY)) {
+      return "alpine";
+    }
+    return "generic";
+  }
   if (!hasVariant(requestedVariant)) return DEFAULT_VARIANT;
   if (!variantSupportsKernel(requestedVariant, KERNEL_KEY)) return "generic";
   return requestedVariant;
@@ -129,8 +136,11 @@ const INITRAMFS_FILE = VARIANT.initramfs(KERNEL);
   const url = new URL(location.href);
   let changed = false;
   if (OPENCODE) {
-    if (url.searchParams.has("variant") && url.searchParams.get("variant") !== "generic") {
-      url.searchParams.set("variant", "generic");
+    if (
+      url.searchParams.has("variant") &&
+      url.searchParams.get("variant") !== VARIANT_KEY
+    ) {
+      url.searchParams.set("variant", VARIANT_KEY);
       changed = true;
     }
     if (url.searchParams.has("kernel") && url.searchParams.get("kernel") !== KERNEL_KEY) {
@@ -163,7 +173,7 @@ const ASSETS =
 // Cache-buster for every Linux asset. Bump with the index.html script tag when
 // a kernel/initramfs/DTB/share changes; GitHub Pages serves the old copy for
 // hours.
-const ASSET_VERSION = "20261221d";
+const ASSET_VERSION = "20261221e";
 
 // Terminal viewport choices. The wasm terminal is compiled for 132x50 max.
 const SIZES = {
@@ -323,7 +333,7 @@ document.title = HAS_BRIX
 if (versionEl) versionEl.textContent = KERNEL.label;
 if (buildMetaEl) {
   buildMetaEl.textContent = OPENCODE
-    ? "oc.sh browser test · Linux 3.19.8 · ttyAMA0 · BusyBox 1.38.0"
+    ? `oc.sh browser test · Linux 3.19.8 · ttyAMA0 · ${IS_ALPINE ? "Alpine" : "BusyBox 1.38.0"}`
     : IS_ALPINE
       ? `${VARIANT.label} · vexpress · ttyAMA0 · Alpine`
       : `${VARIANT.label} · vexpress · ttyAMA0 · BusyBox 1.38.0`;
@@ -347,10 +357,13 @@ if (variantSelect) {
     let next = hasVariant(variantSelect.value) ? variantSelect.value : DEFAULT_VARIANT;
     if (!variantSupportsKernel(next, KERNEL_KEY)) next = "generic";
     const url = new URL(location.href);
-    // `opencode=1` forces the generic variant; an explicit Build selection
-    // supersedes the oc.sh test-mode modifier.
-    url.searchParams.delete("opencode");
-    url.searchParams.delete("ocui");
+    // Keep the oc.sh test-mode modifier when switching between the two
+    // variants that support it (generic and Alpine); Brix does not auto-start
+    // oc.sh, so leave test mode when selecting Brix.
+    if (next === "brix") {
+      url.searchParams.delete("opencode");
+      url.searchParams.delete("ocui");
+    }
     if (next === DEFAULT_VARIANT) url.searchParams.delete("variant");
     else url.searchParams.set("variant", next);
     location.assign(url);
@@ -1620,8 +1633,8 @@ function maybeStartOpencode() {
   opencodeStarted = true;
   const ui = searchParams.get("ocui") === "plain" ? "plain" : "tui";
   const cmd =
-    "ifconfig eth0 10.0.2.15 netmask 255.255.255.0 up && " +
-    "route add default gw 10.0.2.2 && " +
+    "ifconfig eth0 10.0.2.15 netmask 255.255.255.0 up; " +
+    "route add default gw 10.0.2.2 2>/dev/null || true; " +
     "wget -q -T 900 -O /tmp/oc.sh http://10.0.2.2:8765/oc.sh && " +
     "chmod +x /tmp/oc.sh && " +
     `OC_AGENT=1 OC_UI=${ui} OC_TRANSPORT=stream /tmp/oc.sh\r`;

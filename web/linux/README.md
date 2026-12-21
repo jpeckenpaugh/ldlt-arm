@@ -193,6 +193,10 @@ installs the virtio-net NIC, and turns on the JS user-mode network in
 requests). After the `~ #` prompt appears, the page configures `eth0` as
 `10.0.2.15/24` with gateway `10.0.2.2`, downloads `/tmp/oc.sh` from the host
 relay, and runs it in the serial terminal. Use `&ocui=plain` for linear output.
+`?opencode=1` defaults to the generic BusyBox rootfs; combine it with
+`?variant=alpine` to run `oc.sh` on the Alpine rootfs (for example
+`http://localhost:8080/linux/?kernel=3.19&variant=alpine&opencode=1`).
+
 The relay is reached through a same-origin dev server:
 
 ```sh
