@@ -16,7 +16,7 @@ import {
   captureSnapshot,
   clearSnapshots,
 } from "./snapshot.js";
-import { UserNet } from "./net.js?v=20261221c";
+import { UserNet } from "./net.js?v=20261221d";
 
 const KERNELS = {
   "2.6": {
@@ -163,7 +163,7 @@ const ASSETS =
 // Cache-buster for every Linux asset. Bump with the index.html script tag when
 // a kernel/initramfs/DTB/share changes; GitHub Pages serves the old copy for
 // hours.
-const ASSET_VERSION = "20261221c";
+const ASSET_VERSION = "20261221d";
 
 // Terminal viewport choices. The wasm terminal is compiled for 132x50 max.
 const SIZES = {
@@ -347,6 +347,10 @@ if (variantSelect) {
     let next = hasVariant(variantSelect.value) ? variantSelect.value : DEFAULT_VARIANT;
     if (!variantSupportsKernel(next, KERNEL_KEY)) next = "generic";
     const url = new URL(location.href);
+    // `opencode=1` forces the generic variant; an explicit Build selection
+    // supersedes the oc.sh test-mode modifier.
+    url.searchParams.delete("opencode");
+    url.searchParams.delete("ocui");
     if (next === DEFAULT_VARIANT) url.searchParams.delete("variant");
     else url.searchParams.set("variant", next);
     location.assign(url);
@@ -357,6 +361,12 @@ if (kernelSelect) {
   kernelSelect.addEventListener("change", () => {
     const key = hasKernel(kernelSelect.value) ? kernelSelect.value : DEFAULT_KERNEL;
     const url = new URL(location.href);
+    // oc.sh test mode forces kernel 3.19; explicitly choosing another kernel
+    // leaves that mode.
+    if (key !== ALPINE_KERNEL) {
+      url.searchParams.delete("opencode");
+      url.searchParams.delete("ocui");
+    }
     if (key === DEFAULT_KERNEL) url.searchParams.delete("kernel");
     else url.searchParams.set("kernel", key);
     if (VARIANT_KEY === "alpine" && !variantSupportsKernel("alpine", key)) {
