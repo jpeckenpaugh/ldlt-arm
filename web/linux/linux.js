@@ -16,7 +16,7 @@ import {
   captureSnapshot,
   clearSnapshots,
 } from "./snapshot.js";
-import { UserNet } from "./net.js?v=20261221b";
+import { UserNet } from "./net.js?v=20261221c";
 
 const KERNELS = {
   "2.6": {
@@ -163,7 +163,7 @@ const ASSETS =
 // Cache-buster for every Linux asset. Bump with the index.html script tag when
 // a kernel/initramfs/DTB/share changes; GitHub Pages serves the old copy for
 // hours.
-const ASSET_VERSION = "20261221b";
+const ASSET_VERSION = "20261221c";
 
 // Terminal viewport choices. The wasm terminal is compiled for 132x50 max.
 const SIZES = {
@@ -1661,11 +1661,18 @@ function pump() {
   const lastActivity = Math.max(lastOutputAt, lastInputAt, lastNetAt);
   const waitingOnFetch = Boolean(net && net.waitingOnFetch && net.waitingOnFetch());
   const processingReply = lastNetAt > 0 && frameStart - lastNetAt < NET_REPLY_BUSY_MS;
+  // Only idle-throttle when the guest is actually waiting at an interactive
+  // prompt (oc.sh keeps its own TUI pacing). Long CPU-bound commands such as
+  // apk decompression can go minutes without UART/network output while the
+  // terminal is not at a shell prompt; throttling those makes the page look
+  // hung (1M steps/s instead of ~30M/s).
+  const quietCandidate = booted && frameStart - lastActivity > IDLE_AFTER_MS;
+  const canIdle = OPENCODE || !quietCandidate || sawShellPrompt();
   if (
-    booted &&
+    quietCandidate &&
+    canIdle &&
     !(net && net.needsAttention()) &&
-    !(processingReply && !waitingOnFetch) &&
-    frameStart - lastActivity > IDLE_AFTER_MS
+    !(processingReply && !waitingOnFetch)
   ) {
     serviceNetwork();
     wasm.linux_run(IDLE_STEP);
