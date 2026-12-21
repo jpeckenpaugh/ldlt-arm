@@ -432,3 +432,31 @@ fn is_privileged_mode_helper() {
     assert!(Cp15::is_privileged(0x12)); // IRQ
     assert!(Cp15::is_privileged(0xd3)); // SVC with flags
 }
+
+#[test]
+fn cpacr_gates_cp10_cp11_access() {
+    let mut cp = Cp15::new();
+    assert_eq!(cp.cpacr(), 0);
+    assert!(!cp.coprocessor_access(10, true));
+    assert!(!cp.coprocessor_access(11, false));
+
+    // CP10/CP11 privileged-only fields (0b01 each).
+    assert!(cp.write(1, 0, 0, 2, 0x0050_0000));
+    assert_eq!(cp.cpacr(), 0x0050_0000);
+    assert!(cp.coprocessor_access(10, true));
+    assert!(cp.coprocessor_access(11, true));
+    assert!(!cp.coprocessor_access(10, false));
+    assert!(!cp.coprocessor_access(11, false));
+
+    // Full access fields (0b11 each).
+    assert!(cp.write(1, 0, 0, 2, 0x00f0_0000));
+    assert!(cp.coprocessor_access(10, false));
+    assert!(cp.coprocessor_access(11, false));
+    assert_eq!(cp.read(1, 0, 0, 2), Some(0x00f0_0000));
+
+    // Reserved access encodings (0b10) deny access even in privileged mode.
+    assert!(cp.write(1, 0, 0, 2, 0x00a0_0000));
+    assert!(!cp.coprocessor_access(10, true));
+    assert!(!cp.coprocessor_access(11, true));
+    assert!(!cp.coprocessor_access(9, true));
+}

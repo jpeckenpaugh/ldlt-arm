@@ -2,7 +2,7 @@
 // (https://brix.lodolite.studio/) that boots Linux 2.6.39.4 through 6.19.14
 // on the ldlt-arm A32 core compiled to wasm32.
 //
-// The wasm module owns the whole machine (128 MiB machine, PL011, SP804, GIC) and
+// The wasm module owns the whole machine (selectable guest RAM, PL011, SP804, GIC) and
 // the Lodolite terminal. This file only:
 //   1. selects a kernel asset set from ?kernel= and the header selector,
 //   2. copies the three boot blobs into the module's staging buffer,
@@ -16,7 +16,7 @@ import {
   captureSnapshot,
   clearSnapshots,
 } from "./snapshot.js";
-import { UserNet } from "./net.js?v=20261221a";
+import { UserNet } from "./net.js?v=20261221b";
 
 const KERNELS = {
   "2.6": {
@@ -33,6 +33,7 @@ const KERNELS = {
     dtb: "vexpress-brix-3.19.dtb",
     initramfs: "initramfs-3.19.8.cpio.gz",
     initramfsGeneric: "initramfs-3.19.8-generic.cpio.gz",
+    initramfsAlpine: "initramfs-3.19.8-alpine.cpio.gz",
     initramfsBase: 0x00800000,
   },
   "4.19": {
@@ -62,6 +63,7 @@ const KERNELS = {
 };
 
 const DEFAULT_KERNEL = "3.19";
+const ALPINE_KERNEL = "3.19";
 const hasKernel = (key) => Object.prototype.hasOwnProperty.call(KERNELS, key);
 const searchParams = new URLSearchParams(location.search);
 // `?opencode=1` boots the generic 3.19 BusyBox initramfs, installs the wasm
@@ -69,12 +71,18 @@ const searchParams = new URLSearchParams(location.search);
 // the host relay's oc.sh in the serial console.
 const OPENCODE = searchParams.get("opencode") === "1";
 const requestedKernel = searchParams.get("kernel");
-const KERNEL_KEY = hasKernel(requestedKernel) ? requestedKernel : DEFAULT_KERNEL;
+const KERNEL_KEY = OPENCODE
+  ? ALPINE_KERNEL
+  : hasKernel(requestedKernel)
+    ? requestedKernel
+    : DEFAULT_KERNEL;
 const KERNEL = KERNELS[KERNEL_KEY];
 
 // `?variant=brix` boots the Brix Desktop + Lodolite System Manager initramfs;
 // `?variant=generic` boots the original BusyBox-only initramfs with neither
-// daemon auto-starting. Brix is the default for bare /linux/ links.
+// daemon auto-starting; `?variant=alpine` boots the Alpine Linux initramfs on
+// kernel 3.19 with the browser user-mode network enabled for apk. Brix is the
+// default for bare /linux/ links; Alpine falls back to generic on other kernels.
 const VARIANTS = {
   brix: {
     label: "Brix on Linux · Brix Desktop + Lodolite System Manager",
@@ -86,18 +94,59 @@ const VARIANTS = {
     short: "Generic Linux",
     initramfs: (kernel) => kernel.initramfsGeneric,
   },
+  alpine: {
+    label: "Alpine Linux · apk shell",
+    short: "Alpine Linux",
+    initramfs: (kernel) => kernel.initramfsAlpine,
+  },
 };
 const DEFAULT_VARIANT = "brix";
 const hasVariant = (key) => Object.prototype.hasOwnProperty.call(VARIANTS, key);
+const variantSupportsKernel = (variantKey, kernelKey) =>
+  variantKey !== "alpine" ||
+  (kernelKey === ALPINE_KERNEL && Boolean(KERNELS[kernelKey]?.initramfsAlpine));
 const requestedVariant = searchParams.get("variant");
-const VARIANT_KEY = OPENCODE
-  ? "generic"
-  : hasVariant(requestedVariant)
-    ? requestedVariant
-    : DEFAULT_VARIANT;
+function resolveVariantKey() {
+  if (OPENCODE) return "generic";
+  if (!hasVariant(requestedVariant)) return DEFAULT_VARIANT;
+  if (!variantSupportsKernel(requestedVariant, KERNEL_KEY)) return "generic";
+  return requestedVariant;
+}
+const VARIANT_KEY = resolveVariantKey();
 const VARIANT = VARIANTS[VARIANT_KEY];
 const HAS_BRIX = VARIANT_KEY === "brix";
+const IS_ALPINE = VARIANT_KEY === "alpine";
+// Browser user-mode networking is needed by the oc.sh test mode and by Alpine
+// apk over the relay at 10.0.2.2:8765. `OPENCODE` still exclusively controls
+// oc.sh auto-start and snapshot disabling below.
+const NET_ENABLED = OPENCODE || IS_ALPINE;
 const INITRAMFS_FILE = VARIANT.initramfs(KERNEL);
+
+// Keep stale/unsupported combinations out of the address bar: opencode always
+// means generic 3.19, and an Alpine request on another kernel falls back to
+// generic so it never tries to fetch a missing initramfs.
+{
+  const url = new URL(location.href);
+  let changed = false;
+  if (OPENCODE) {
+    if (url.searchParams.has("variant") && url.searchParams.get("variant") !== "generic") {
+      url.searchParams.set("variant", "generic");
+      changed = true;
+    }
+    if (url.searchParams.has("kernel") && url.searchParams.get("kernel") !== KERNEL_KEY) {
+      url.searchParams.delete("kernel");
+      changed = true;
+    }
+  } else if (
+    requestedVariant &&
+    hasVariant(requestedVariant) &&
+    requestedVariant !== VARIANT_KEY
+  ) {
+    url.searchParams.set("variant", VARIANT_KEY);
+    changed = true;
+  }
+  if (changed) history.replaceState(null, "", url);
+}
 
 const ASSETS =
   KERNEL.mode === "atags"
@@ -114,7 +163,7 @@ const ASSETS =
 // Cache-buster for every Linux asset. Bump with the index.html script tag when
 // a kernel/initramfs/DTB/share changes; GitHub Pages serves the old copy for
 // hours.
-const ASSET_VERSION = "20261221a";
+const ASSET_VERSION = "20261221b";
 
 // Terminal viewport choices. The wasm terminal is compiled for 132x50 max.
 const SIZES = {
@@ -268,22 +317,35 @@ let showTerminal = !HAS_BRIX || stored("terminal", "1") !== "0";
 document.body.dataset.variant = VARIANT_KEY;
 document.title = HAS_BRIX
   ? `Brix on Linux · Linux ${KERNEL.label} (wasm32)`
-  : `Generic Linux ${KERNEL.label} on Lodolite ARM (wasm32)`;
+  : IS_ALPINE
+    ? `Alpine Linux ${KERNEL.label} on Lodolite ARM (wasm32)`
+    : `Generic Linux ${KERNEL.label} on Lodolite ARM (wasm32)`;
 if (versionEl) versionEl.textContent = KERNEL.label;
 if (buildMetaEl) {
   buildMetaEl.textContent = OPENCODE
     ? "oc.sh browser test · Linux 3.19.8 · ttyAMA0 · BusyBox 1.38.0"
-    : `${VARIANT.label} · vexpress · ttyAMA0 · BusyBox 1.38.0`;
+    : IS_ALPINE
+      ? `${VARIANT.label} · vexpress · ttyAMA0 · Alpine`
+      : `${VARIANT.label} · vexpress · ttyAMA0 · BusyBox 1.38.0`;
 }
 if (terminalMetaEl) {
   terminalMetaEl.textContent = HAS_BRIX
     ? "ttyAMA0 · Lodolite System Manager"
-    : "ttyAMA0 · BusyBox shell";
+    : IS_ALPINE
+      ? "ttyAMA0 · Alpine shell"
+      : "ttyAMA0 · BusyBox shell";
 }
 if (variantSelect) {
+  const alpineOption = variantSelect.querySelector('option[value="alpine"]');
+  if (alpineOption) {
+    const alpineAvailable = variantSupportsKernel("alpine", KERNEL_KEY);
+    alpineOption.hidden = !alpineAvailable;
+    alpineOption.disabled = !alpineAvailable;
+  }
   variantSelect.value = VARIANT_KEY;
   variantSelect.addEventListener("change", () => {
-    const next = hasVariant(variantSelect.value) ? variantSelect.value : DEFAULT_VARIANT;
+    let next = hasVariant(variantSelect.value) ? variantSelect.value : DEFAULT_VARIANT;
+    if (!variantSupportsKernel(next, KERNEL_KEY)) next = "generic";
     const url = new URL(location.href);
     if (next === DEFAULT_VARIANT) url.searchParams.delete("variant");
     else url.searchParams.set("variant", next);
@@ -297,6 +359,9 @@ if (kernelSelect) {
     const url = new URL(location.href);
     if (key === DEFAULT_KERNEL) url.searchParams.delete("kernel");
     else url.searchParams.set("kernel", key);
+    if (VARIANT_KEY === "alpine" && !variantSupportsKernel("alpine", key)) {
+      url.searchParams.set("variant", "generic");
+    }
     location.assign(url);
   });
 }
@@ -1158,7 +1223,7 @@ function bytesView(ptr, len) {
 // fetch-backed user-mode network. RX frames are retried until the guest has a
 // virtio RX buffer available (rather than silently dropping them).
 function serviceNetwork() {
-  if (!OPENCODE || !net || !wasm) return;
+  if (!NET_ENABLED || !net || !wasm) return;
   let netActivity = false;
   for (let i = 0; i < 64; i += 1) {
     const len = wasm.linux_net_take_tx();
@@ -1259,7 +1324,7 @@ async function boot() {
 
   initBrix();
 
-  if (OPENCODE) {
+  if (NET_ENABLED) {
     if (
       typeof wasm.linux_net_install !== "function" ||
       typeof wasm.linux_net_take_tx !== "function" ||
@@ -1378,7 +1443,7 @@ function snapshotMeta() {
 }
 
 function snapshotIsSupported() {
-  if (OPENCODE || ramMb > 128) return false;
+  if (OPENCODE || IS_ALPINE || ramMb > 128) return false;
   try {
     return snapshotSupported();
   } catch (error) {

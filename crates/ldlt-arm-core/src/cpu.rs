@@ -36,15 +36,20 @@
  * - DSP saturation (`QADD`/`QSUB`/`QDADD`/`QDSUB`, `SSAT`/`USAT` and the
  *   16-bit variants), dual multiply-accumulate (`SMLAD`/`SMLSD`/
  *   `SMLALD`/`SMLSLD`), `SEL`, `RBIT`, and the `PLD` hint.
- * - `BKPT` reports [`Trap::Breakpoint`]; `MCR`/`MRC` report
- *   [`Trap::Coprocessor`] so a runner can add CP15 without touching decode.
+ * - `BKPT` reports [`Trap::Breakpoint`]; CP15 is handled directly and other
+ *   coprocessors report [`Trap::Coprocessor`].
+ * - VFPv3 (CP10/CP11): S0-S31/D0-D31, FPSCR/FPEXC/ID registers, scalar and
+ *   multiple loads/stores, data processing, compare, conversions, and
+ *   CPACR/FPEXC gating for the kernel's lazy context-switch path.  NEON
+ *   instructions trap as Undefined until a future NEON slice.
  *
- * Thumb, MMU translation, CP15, and devices remain later slices (B18–B19).
+ * Thumb and device integration remain later slices.
  */
 
 use crate::bus::Bus;
 use crate::mmu::{Access, Cp15};
 use crate::trap::Trap;
+use crate::vfp::Vfp;
 
 /// The program counter register index.
 pub const PC: usize = 15;
@@ -226,6 +231,10 @@ pub enum Op {
     Clrex,
     Mcr,
     Mrc,
+    /// VFP data-processing instruction (CP10/CP11).
+    Vfp,
+    /// VFP load/store or 64-bit VFP/core register transfer.
+    VfpLoadStore,
 }
 
 impl Op {
@@ -333,6 +342,8 @@ impl Op {
             Op::Clrex => "clrex",
             Op::Mcr => "mcr",
             Op::Mrc => "mrc",
+            Op::Vfp => "vfp",
+            Op::VfpLoadStore => "vfp_load_store",
         }
     }
 }
@@ -439,6 +450,8 @@ pub struct Cpu {
     pub vbar: u32,
     /// CP15 system control coprocessor and MMU state.
     pub cp15: Cp15,
+    /// VFPv3 register file and system registers.
+    pub vfp: Vfp,
     /// Banked SP/LR/SPSR, indexed by [`Cpu::mode_index`].
     banks: [Bank; 7],
     /// FIQ banked r8–r12.
@@ -474,6 +487,7 @@ impl Cpu {
             },
             vbar: 0,
             cp15: Cp15::new(),
+            vfp: Vfp::new(),
             banks: [Bank {
                 sp: 0,
                 lr: 0,
@@ -786,7 +800,7 @@ impl Cpu {
             if inst & 0x0ff1_fe20 == 0x0100_0000 {
                 return Ok(Op::Cps);
             }
-            return Err(Trap::Undefined);
+            return Self::decode_neon(inst);
         }
 
         // Status-register and DSP extras live in otherwise-unallocated or
@@ -796,13 +810,33 @@ impl Cpu {
             return Ok(op);
         }
 
-        // MCR / MRC: bits[27:24] == 1110 and bit[4] == 1.
-        if inst & 0x0f00_0010 == 0x0e00_0010 {
-            return Ok(if inst & 0x0010_0000 != 0 {
-                Op::Mrc
-            } else {
-                Op::Mcr
-            });
+        // Coprocessor space: bits[27:24] == 1110.  Bit4 == 1 selects
+        // MCR/MRC (including VFP system-register and scalar moves); bit4 == 0
+        // with CP10/CP11 is VFP data processing.
+        if inst & 0x0f00_0000 == 0x0e00_0000 {
+            if inst & 0x10 != 0 {
+                return Ok(if inst & 0x0010_0000 != 0 {
+                    Op::Mrc
+                } else {
+                    Op::Mcr
+                });
+            }
+            let coproc = (inst >> 8) & 0xf;
+            if coproc == 10 || coproc == 11 {
+                return Ok(Op::Vfp);
+            }
+            return Err(Trap::Undefined);
+        }
+
+        // VFP load/store, load/store multiple, and 64-bit VFP/core moves:
+        // bits[27:25] == 110 with CP10/CP11.  Other coprocessors in this
+        // space are not modeled.
+        if inst & 0x0e00_0000 == 0x0c00_0000 {
+            let coproc = (inst >> 8) & 0xf;
+            if coproc == 10 || coproc == 11 {
+                return Ok(Op::VfpLoadStore);
+            }
+            return Err(Trap::Undefined);
         }
 
         // SVC: bits[27:24] == 1111.
@@ -1046,6 +1080,14 @@ impl Cpu {
         None
     }
 
+    /// Advanced SIMD (NEON) occupies the unconditional instruction space and
+    /// some CP10/CP11 slots.  It is intentionally a clean Undefined trap
+    /// until a NEON engine is added; keeping this hook separate from the VFP
+    /// decoder makes that extension localized.
+    fn decode_neon(_inst: u32) -> Result<Op, Trap> {
+        Err(Trap::Undefined)
+    }
+
     fn decode_dp(opcode: u32, set_flags: bool) -> Result<Op, Trap> {
         Ok(match opcode {
             0b0000 => Op::And,
@@ -1249,47 +1291,9 @@ impl Cpu {
             | Op::Ldrexd
             | Op::Strexd => self.exec_exclusive(bus, inst, op)?,
             Op::Clrex => {}
-            Op::Mcr | Op::Mrc => {
-                let coproc = ((inst >> 8) & 0xf) as u8;
-                let opc1 = ((inst >> 21) & 0x7) as u8;
-                let crn = ((inst >> 16) & 0xf) as u8;
-                let crm = (inst & 0xf) as u8;
-                let opc2 = ((inst >> 5) & 0x7) as u8;
-                let rd = ((inst >> 12) & 0xf) as u8;
-                let read = op == Op::Mrc;
-                if coproc == 15 {
-                    if read {
-                        match self.cp15.read(crn, opc1, crm, opc2) {
-                            Some(value) => {
-                                if rd == 15 {
-                                    self.cpsr.n = value >> 31 != 0;
-                                    self.cpsr.z = value >> 30 & 1 != 0;
-                                    self.cpsr.c = value >> 29 & 1 != 0;
-                                    self.cpsr.v = value >> 28 & 1 != 0;
-                                } else {
-                                    self.write_reg(rd as usize, value);
-                                }
-                            }
-                            None => return Err(Trap::Undefined),
-                        }
-                    } else {
-                        let value = self.read_reg(rd as usize);
-                        if !self.cp15.write(crn, opc1, crm, opc2, value) {
-                            return Err(Trap::Undefined);
-                        }
-                    }
-                } else {
-                    return Err(Trap::Coprocessor {
-                        coproc,
-                        opc1,
-                        crn,
-                        crm,
-                        opc2,
-                        rd,
-                        read,
-                    });
-                }
-            }
+            Op::Mcr | Op::Mrc => self.exec_coprocessor(inst, op)?,
+            Op::Vfp => self.exec_vfp_data(inst)?,
+            Op::VfpLoadStore => self.exec_vfp_load_store(bus, inst)?,
             Op::Uxtb | Op::Uxth | Op::Sxtb | Op::Sxth => self.exec_extend(inst, op),
             Op::Uxtab | Op::Uxtah | Op::Sxtab | Op::Sxtah => self.exec_extend_add(inst, op),
             Op::Bfi | Op::Bfc | Op::Ubfx | Op::Sbfx => self.exec_bitfield(inst, op)?,
@@ -1338,6 +1342,332 @@ impl Cpu {
                 self.exec_extra(bus, inst, op)?
             }
             Op::Ldm | Op::Stm => self.exec_block(bus, inst, op)?,
+        }
+        Ok(())
+    }
+
+    // --- coprocessor and VFP --------------------------------------------------
+
+    /// CP15 access, VFP system registers / scalar moves, and the fallback
+    /// coprocessor trap for everything else.
+    fn exec_coprocessor(&mut self, inst: u32, op: Op) -> Result<(), Trap> {
+        let coproc = ((inst >> 8) & 0xf) as u8;
+        let opc1 = ((inst >> 21) & 0x7) as u8;
+        let crn = ((inst >> 16) & 0xf) as u8;
+        let crm = (inst & 0xf) as u8;
+        let opc2 = ((inst >> 5) & 0x7) as u8;
+        let rd = ((inst >> 12) & 0xf) as u8;
+        let read = op == Op::Mrc;
+
+        if coproc == 15 {
+            if read {
+                match self.cp15.read(crn, opc1, crm, opc2) {
+                    Some(value) => {
+                        if rd == 15 {
+                            self.cpsr.n = value >> 31 != 0;
+                            self.cpsr.z = value >> 30 & 1 != 0;
+                            self.cpsr.c = value >> 29 & 1 != 0;
+                            self.cpsr.v = value >> 28 & 1 != 0;
+                        } else {
+                            self.write_reg(rd as usize, value);
+                        }
+                    }
+                    None => return Err(Trap::Undefined),
+                }
+            } else {
+                let value = self.read_reg(rd as usize);
+                if !self.cp15.write(crn, opc1, crm, opc2, value) {
+                    return Err(Trap::Undefined);
+                }
+            }
+            return Ok(());
+        }
+
+        if coproc == 10 || coproc == 11 {
+            let privileged = Cp15::is_privileged(u32::from(self.cpsr.mode));
+            if !self.cp15.coprocessor_access(coproc, privileged) {
+                return Err(Trap::Undefined);
+            }
+
+            // VMRS/VMSR: MRC/MCR p10, opc1=7, Rt, CRn, c0, 0.
+            // FPEXC and the ID registers are privileged-only and remain
+            // accessible while FPEXC.EN is clear (Linux reads them during
+            // vfp_init).  FPSCR/FPINST transfers are gated by FPEXC.EN so a
+            // lazy user VFP instruction traps through the handler.
+            if coproc == 10 && opc1 == 7 && crm == 0 && opc2 == 0 && inst & 0x10 != 0 {
+                let privileged = Cp15::is_privileged(u32::from(self.cpsr.mode));
+                if matches!(crn, 0 | 6 | 7 | 8 | 9 | 10) && !privileged {
+                    return Err(Trap::Undefined);
+                }
+                if matches!(crn, 1 | 9 | 10) && !self.vfp.enabled() {
+                    return Err(Trap::Undefined);
+                }
+                if read {
+                    match self.vfp.read_sysreg(crn) {
+                        Some(value) => {
+                            if rd == 15 {
+                                self.cpsr.n = value >> 31 != 0;
+                                self.cpsr.z = value >> 30 & 1 != 0;
+                                self.cpsr.c = value >> 29 & 1 != 0;
+                                self.cpsr.v = value >> 28 & 1 != 0;
+                            } else {
+                                self.write_reg(rd as usize, value);
+                            }
+                        }
+                        None => return Err(Trap::Undefined),
+                    }
+                } else {
+                    let value = if rd == 15 {
+                        self.cpsr.to_u32()
+                    } else {
+                        self.read_reg(rd as usize)
+                    };
+                    if !self.vfp.write_sysreg(crn, value) {
+                        return Err(Trap::Undefined);
+                    }
+                }
+                return Ok(());
+            }
+
+            // VMOV single/Rt: MRC/MCR p10, opc1=0, CRn=S>>1, bit7=S&1.
+            if coproc == 10 && opc1 == 0 && crm == 0 && (opc2 & 3) == 0 && inst & 0x10 != 0 {
+                if !self.vfp.enabled() {
+                    return Err(Trap::Undefined);
+                }
+                let s = (u32::from(crn) << 1) | ((inst >> 7) & 1);
+                if read {
+                    let value = self.vfp.s(s);
+                    self.write_reg(rd as usize, value);
+                } else {
+                    let value = self.read_reg(rd as usize);
+                    self.vfp.set_s(s, value);
+                }
+                return Ok(());
+            }
+
+            // Any other CP10/CP11 transfer is either an unimplemented VFP
+            // system register or NEON scalar/scalar-element activity.
+            return Err(Trap::Undefined);
+        }
+
+        Err(Trap::Coprocessor {
+            coproc,
+            opc1,
+            crn,
+            crm,
+            opc2,
+            rd,
+            read,
+        })
+    }
+
+    fn vfp_gate(&self, coproc: u8, require_fpexc: bool) -> Result<(), Trap> {
+        let privileged = Cp15::is_privileged(u32::from(self.cpsr.mode));
+        if !self.cp15.coprocessor_access(coproc, privileged) {
+            return Err(Trap::Undefined);
+        }
+        if require_fpexc && !self.vfp.enabled() {
+            return Err(Trap::Undefined);
+        }
+        Ok(())
+    }
+
+    fn exec_vfp_data(&mut self, inst: u32) -> Result<(), Trap> {
+        let coproc = ((inst >> 8) & 0xf) as u8;
+        if coproc != 10 && coproc != 11 {
+            return Err(Trap::Undefined);
+        }
+        self.vfp_gate(coproc, true)?;
+        self.vfp.execute_data(inst)
+    }
+
+    fn vfp_load_u32<B: Bus + ?Sized>(&mut self, bus: &mut B, address: u32) -> Result<u32, Trap> {
+        let paddr = self.translate(bus, address, Access::Read)?;
+        bus.read_u32(paddr).map_err(|_| Trap::DataAbort)
+    }
+
+    fn vfp_store_u32<B: Bus + ?Sized>(
+        &mut self,
+        bus: &mut B,
+        address: u32,
+        value: u32,
+    ) -> Result<(), Trap> {
+        let paddr = self.translate(bus, address, Access::Write)?;
+        bus.write_u32(paddr, value).map_err(|_| Trap::DataAbort)
+    }
+
+    fn exec_vfp_load_store<B: Bus + ?Sized>(&mut self, bus: &mut B, inst: u32) -> Result<(), Trap> {
+        let coproc = ((inst >> 8) & 0xf) as u8;
+        if coproc != 10 && coproc != 11 {
+            return Err(Trap::Undefined);
+        }
+        self.vfp_gate(coproc, true)?;
+        let double = coproc == 11;
+        let p = (inst >> 24) & 1 != 0;
+        let u = (inst >> 23) & 1 != 0;
+        let wb = (inst >> 21) & 1 != 0;
+        let load = (inst >> 20) & 1 != 0;
+        let dbit = (inst >> 22) & 1;
+        let rn = ((inst >> 16) & 0xf) as usize;
+        let vd = (inst >> 12) & 0xf;
+        let base_reg = if double {
+            (dbit << 4) | vd
+        } else {
+            (vd << 1) | dbit
+        };
+
+        if p && !wb {
+            // VLDR / VSTR with immediate offset.
+            let base = self.read_reg(rn);
+            let offset = (inst & 0xff) << 2;
+            let address = if u {
+                base.wrapping_add(offset)
+            } else {
+                base.wrapping_sub(offset)
+            };
+            if load {
+                if double {
+                    let low = self.vfp_load_u32(bus, address)?;
+                    let high = self.vfp_load_u32(bus, address.wrapping_add(4))?;
+                    self.vfp
+                        .set_d(base_reg, (u64::from(high) << 32) | u64::from(low));
+                } else {
+                    let value = self.vfp_load_u32(bus, address)?;
+                    self.vfp.set_s(base_reg, value);
+                }
+            } else if double {
+                let value = self.vfp.d(base_reg);
+                self.vfp_store_u32(bus, address, value as u32)?;
+                self.vfp_store_u32(bus, address.wrapping_add(4), (value >> 32) as u32)?;
+            } else {
+                let value = self.vfp.s(base_reg);
+                self.vfp_store_u32(bus, address, value)?;
+            }
+            return Ok(());
+        }
+
+        if !p && u {
+            // VLDMIA / VSTMIA (and VPOP when Rn == SP and W == 1).
+            return self.vfp_multiple(bus, inst, rn, double, base_reg, load, wb, false);
+        }
+        if p && !u && wb {
+            // VLDMDB / VSTMDB (and VPUSH when Rn == SP).
+            return self.vfp_multiple(bus, inst, rn, double, base_reg, load, wb, true);
+        }
+        if !p && !u && !wb {
+            // 64-bit VMOV between two core registers and one D register or
+            // a consecutive pair of S registers.  The fixed bit22 must be 1.
+            if dbit == 0 || inst & 0xc0 != 0 || inst & 0x10 == 0 {
+                return Err(Trap::Undefined);
+            }
+            let rt = ((inst >> 12) & 0xf) as usize;
+            let rt2 = ((inst >> 16) & 0xf) as usize;
+            if double {
+                let dreg = (((inst >> 5) & 1) << 4) | (inst & 0xf);
+                if load {
+                    let value = self.vfp.d(dreg);
+                    self.write_reg(rt, value as u32);
+                    self.write_reg(rt2, (value >> 32) as u32);
+                } else {
+                    let low = self.read_reg(rt);
+                    let high = self.read_reg(rt2);
+                    self.vfp
+                        .set_d(dreg, (u64::from(high) << 32) | u64::from(low));
+                }
+            } else {
+                let sreg = ((inst & 0xf) << 1) | ((inst >> 5) & 1);
+                if sreg >= 31 {
+                    return Err(Trap::Undefined);
+                }
+                if load {
+                    let low = self.vfp.s(sreg);
+                    let high = self.vfp.s(sreg + 1);
+                    self.write_reg(rt, low);
+                    self.write_reg(rt2, high);
+                } else {
+                    let low = self.read_reg(rt);
+                    let high = self.read_reg(rt2);
+                    self.vfp.set_s(sreg, low);
+                    self.vfp.set_s(sreg + 1, high);
+                }
+            }
+            return Ok(());
+        }
+        Err(Trap::Undefined)
+    }
+
+    #[allow(clippy::too_many_arguments)]
+    fn vfp_multiple<B: Bus + ?Sized>(
+        &mut self,
+        bus: &mut B,
+        inst: u32,
+        rn: usize,
+        double: bool,
+        start_reg: u32,
+        load: bool,
+        writeback: bool,
+        decrement_before: bool,
+    ) -> Result<(), Trap> {
+        let imm8 = inst & 0xff;
+        if imm8 == 0 {
+            return Err(Trap::Undefined);
+        }
+        let count = if double {
+            if imm8 & 1 != 0 {
+                return Err(Trap::Undefined);
+            }
+            imm8 / 2
+        } else {
+            imm8
+        };
+        if start_reg + count > 32 {
+            return Err(Trap::Undefined);
+        }
+        let base = self.read_reg(rn);
+        let bytes = imm8.wrapping_mul(4);
+        let (mut address, new_base) = if decrement_before {
+            let start = base.wrapping_sub(bytes);
+            (start, start)
+        } else {
+            (base, base.wrapping_add(bytes))
+        };
+        let step = if double { 8 } else { 4 };
+        if load {
+            // Complete all accesses before committing registers so a data
+            // abort leaves the VFP file and base register untouched.
+            let mut loaded = [0u64; 32];
+            for i in 0..count {
+                if double {
+                    let low = self.vfp_load_u32(bus, address)?;
+                    let high = self.vfp_load_u32(bus, address.wrapping_add(4))?;
+                    loaded[i as usize] = (u64::from(high) << 32) | u64::from(low);
+                } else {
+                    loaded[i as usize] = u64::from(self.vfp_load_u32(bus, address)?);
+                }
+                address = address.wrapping_add(step);
+            }
+            for i in 0..count {
+                if double {
+                    self.vfp.set_d(start_reg + i, loaded[i as usize]);
+                } else {
+                    self.vfp.set_s(start_reg + i, loaded[i as usize] as u32);
+                }
+            }
+        } else {
+            for i in 0..count {
+                if double {
+                    let value = self.vfp.d(start_reg + i);
+                    self.vfp_store_u32(bus, address, value as u32)?;
+                    self.vfp_store_u32(bus, address.wrapping_add(4), (value >> 32) as u32)?;
+                } else {
+                    let value = self.vfp.s(start_reg + i);
+                    self.vfp_store_u32(bus, address, value)?;
+                }
+                address = address.wrapping_add(step);
+            }
+        }
+        if writeback {
+            self.write_reg(rn, new_base);
         }
         Ok(())
     }
@@ -2396,6 +2726,26 @@ mod tests {
         (cpu, mem)
     }
 
+    fn run_vfp<F: FnOnce(&mut Cpu)>(
+        words: &[u32],
+        steps: usize,
+        cpsr: u32,
+        setup: F,
+    ) -> (Cpu, Memory<0x1000>) {
+        let mut cpu = Cpu::new();
+        cpu.cp15.write(1, 0, 0, 2, 0x00f0_0000);
+        cpu.vfp.fpexc = crate::vfp::FPEXC_EN;
+        cpu.cpsr = Cpsr::from_u32(cpsr);
+        setup(&mut cpu);
+        cpu.set_pc(BASE);
+        let mut mem = Memory::<0x1000>::new();
+        mem.load_words(BASE, words);
+        for _ in 0..steps {
+            cpu.step(&mut mem).expect("instruction must retire");
+        }
+        (cpu, mem)
+    }
+
     #[test]
     fn movw_movt_build_constant() {
         let (cpu, _) = run(&[0xe301_0234, 0xe345_0678], 2, &[], 0x13);
@@ -2844,42 +3194,636 @@ mod tests {
     }
 
     #[test]
-    fn non_cp15_coprocessor_reports_trap_without_advancing() {
-        // MCR p10, 0, r0, c1, c0, 0 (VFP/NW, not the CP15 we model).
+    fn cp10_vfp_traps_until_cpacr_and_fpexc_are_enabled() {
+        // MCR p10, 0, r0, c1, c0, 0 -> vmov s2, r0.  With CPACR access denied
+        // it is an Undefined instruction and commits nothing.
+        let mut cpu = Cpu::new();
+        cpu.set_pc(BASE);
+        cpu.regs[0] = 0x3f80_0000;
+        let mut mem = Memory::<0x1000>::new();
+        mem.load_words(BASE, &[0xee01_0a10]);
+        assert_eq!(cpu.step(&mut mem), Err(Trap::Undefined));
+        assert_eq!(cpu.regs[PC], BASE);
+        assert_eq!(cpu.vfp.s(2), 0);
+
+        // CPACR enabled but FPEXC.EN clear still traps.
+        assert!(cpu.cp15.write(1, 0, 0, 2, 0x00f0_0000));
+        assert_eq!(cpu.step(&mut mem), Err(Trap::Undefined));
+        assert_eq!(cpu.vfp.s(2), 0);
+
+        // Enabling FPEXC.EN makes the same instruction execute.
+        cpu.vfp.fpexc = crate::vfp::FPEXC_EN;
+        cpu.step(&mut mem).unwrap();
+        assert_eq!(cpu.vfp.s(2), 0x3f80_0000);
+        assert_eq!(cpu.regs[PC], BASE + 4);
+
+        // MRC p10, 0, r0, c1, c0, 0 -> vmov r0, s2 reads it back.
+        cpu.set_pc(BASE + 4);
+        cpu.regs[0] = 0;
+        mem.load_words(BASE + 4, &[0xee11_0a10]);
+        cpu.step(&mut mem).unwrap();
+        assert_eq!(cpu.regs[0], 0x3f80_0000);
+    }
+
+    #[test]
+    fn other_coprocessors_still_report_coprocessor_trap() {
+        // MRC p14, 0, r0, c0, c0, 0 is not modeled by the core and stays a
+        // coprocessor trap for the runner.
         let mut cpu = Cpu::new();
         cpu.set_pc(BASE);
         let mut mem = Memory::<0x1000>::new();
-        mem.load_words(BASE, &[0xee01_0a10]);
+        mem.load_words(BASE, &[0xee10_0e10]);
         assert_eq!(
             cpu.step(&mut mem),
             Err(Trap::Coprocessor {
-                coproc: 10,
+                coproc: 14,
                 opc1: 0,
-                crn: 1,
-                crm: 0,
-                opc2: 0,
-                rd: 0,
-                read: false,
-            })
-        );
-        assert_eq!(cpu.regs[PC], BASE);
-
-        // MRC p10, 0, r0, c1, c0, 0 (bit20 set -> read).
-        let mut cpu = Cpu::new();
-        cpu.set_pc(BASE);
-        mem.load_words(BASE, &[0xee11_0a10]);
-        assert_eq!(
-            cpu.step(&mut mem),
-            Err(Trap::Coprocessor {
-                coproc: 10,
-                opc1: 0,
-                crn: 1,
+                crn: 0,
                 crm: 0,
                 opc2: 0,
                 rd: 0,
                 read: true,
             })
         );
+        assert_eq!(cpu.regs[PC], BASE);
+    }
+
+    #[test]
+    fn vfp_lazy_trap_then_kernel_enables_cpacr_and_fpexc() {
+        let mut cpu = Cpu::new();
+        cpu.set_pc(BASE);
+        cpu.regs[0] = crate::vfp::FPEXC_EN;
+        cpu.vfp.set_s(1, 1.5f32.to_bits());
+        cpu.vfp.set_s(2, 2.5f32.to_bits());
+        let mut mem = Memory::<0x1000>::new();
+        mem.load_words(BASE, &[0xee30_0a81]); // vadd.f32 s0, s1, s2
+        mem.load_words(BASE + 0x20, &[0xeee8_0a10]); // vmsr fpexc, r0
+
+        // First use traps like Linux's lazy VFP handler expects.
+        assert_eq!(cpu.step(&mut mem), Err(Trap::Undefined));
+        assert_eq!(cpu.regs[PC], BASE);
+        assert_eq!(cpu.vfp.s(0), 0);
+
+        // Kernel side: grant CP10/CP11 full access, then write FPEXC.EN.
+        assert!(cpu.cp15.write(1, 0, 0, 2, 0x00f0_0000));
+        cpu.set_pc(BASE + 0x20);
+        cpu.step(&mut mem).unwrap();
+        assert_eq!(cpu.vfp.fpexc, crate::vfp::FPEXC_EN);
+        assert_eq!(cpu.regs[PC], BASE + 0x24);
+
+        // Retry the faulting instruction now succeeds.
+        cpu.set_pc(BASE);
+        cpu.step(&mut mem).unwrap();
+        assert_eq!(f32::from_bits(cpu.vfp.s(0)), 4.0);
+    }
+
+    #[test]
+    fn vfp_cpacr_privileged_only_access() {
+        // Both CP10/CP11 fields = 0b01 (privileged only).
+        let mut cpu = Cpu::new();
+        assert!(cpu.cp15.write(1, 0, 0, 2, 0x0050_0000));
+        cpu.vfp.fpexc = crate::vfp::FPEXC_EN;
+        cpu.regs[0] = 0x1234_5678;
+        cpu.set_pc(BASE);
+        let mut mem = Memory::<0x1000>::new();
+        mem.load_words(BASE, &[0xee00_0a10]); // vmov s0, r0
+        cpu.step(&mut mem).unwrap();
+        assert_eq!(cpu.vfp.s(0), 0x1234_5678);
+
+        cpu.change_mode(USR_MODE);
+        cpu.regs[0] = 0xffff_0000;
+        cpu.set_pc(BASE);
+        assert_eq!(cpu.step(&mut mem), Err(Trap::Undefined));
+        assert_eq!(cpu.vfp.s(0), 0x1234_5678);
+        assert_eq!(cpu.regs[PC], BASE);
+    }
+
+    #[test]
+    fn vfp_system_registers_and_flags() {
+        let (cpu, _) = run_vfp(
+            &[
+                0xeef0_0a10, // vmrs r0, fpsid
+                0xeef7_1a10, // vmrs r1, mvfr0
+                0xeef6_2a10, // vmrs r2, mvfr1
+                0xeef8_3a10, // vmrs r3, fpexc
+                0xeee1_4a10, // vmsr fpscr, r4
+                0xeef1_5a10, // vmrs r5, fpscr
+                0xeef1_fa10, // vmrs APSR_nzcv, fpscr
+            ],
+            7,
+            0x13,
+            |cpu| {
+                cpu.regs[4] = 0x90c0_0000; // N=1, Z=0, C=0, V=1, round-zero
+            },
+        );
+        assert_eq!(cpu.regs[0], crate::vfp::FPSID);
+        assert_eq!(cpu.regs[1], crate::vfp::MVFR0);
+        assert_eq!(cpu.regs[2], crate::vfp::MVFR1);
+        assert_eq!(cpu.regs[3], crate::vfp::FPEXC_EN);
+        assert_eq!(cpu.regs[5], 0x90c0_0000);
+        assert!(cpu.cpsr.n && !cpu.cpsr.z && !cpu.cpsr.c && cpu.cpsr.v);
+        assert_eq!(cpu.vfp.fpscr & 0x00c0_0000, 0x00c0_0000);
+
+        // FPSID advertises ARM implementer + VFPv3 architecture; MVFR0 says
+        // VFPv3-D32 (A_SIMD=2, SP=2, DP=2), MVFR1 does not advertise NEON.
+        assert_eq!(crate::vfp::FPSID >> 24, 0x41);
+        assert_eq!((crate::vfp::FPSID >> 16) & 0x7f, 3);
+        assert_eq!(crate::vfp::MVFR0 & 0xf, 2);
+        assert_eq!((crate::vfp::MVFR0 >> 4) & 0xf, 2);
+        assert_eq!((crate::vfp::MVFR0 >> 8) & 0xf, 2);
+        assert_ne!(crate::vfp::MVFR1 & 0x000f_ff00, 0x0001_1100);
+
+        // Writes to read-only VFP identification registers are ignored.
+        let mut cpu = Cpu::new();
+        cpu.set_pc(BASE);
+        cpu.vfp.fpexc = crate::vfp::FPEXC_EN;
+        assert!(cpu.cp15.write(1, 0, 0, 2, 0x00f0_0000));
+        cpu.regs[0] = 0xdead_beef;
+        let mut mem = Memory::<0x1000>::new();
+        mem.load_words(BASE, &[0xeee0_0a10]); // vmsr fpsid, r0
+        cpu.step(&mut mem).unwrap();
+        assert_eq!(cpu.vfp.read_sysreg(0), Some(crate::vfp::FPSID));
+        assert_eq!(cpu.regs[PC], BASE + 4);
+    }
+
+    #[test]
+    fn vfp_sysreg_fpexc_and_fpscr_lazy_gating() {
+        let mut cpu = Cpu::new();
+        cpu.set_pc(BASE);
+        assert!(cpu.cp15.write(1, 0, 0, 2, 0x00f0_0000));
+        cpu.regs[0] = 0x1234;
+        let mut mem = Memory::<0x1000>::new();
+        // With EN clear, FPSID/MVFR/FPEXC reads still work ...
+        mem.load_words(BASE, &[0xeef8_0a10, 0xeef0_1a10]); // vmrs r0,fpexc; vmrs r1,fpsid
+        cpu.step(&mut mem).unwrap();
+        cpu.step(&mut mem).unwrap();
+        assert_eq!(cpu.regs[0], 0);
+        assert_eq!(cpu.regs[1], crate::vfp::FPSID);
+        // ... but FPSCR transfers trap until the handler enables FPEXC.EN.
+        cpu.set_pc(BASE + 8);
+        mem.load_words(BASE + 8, &[0xeef1_2a10]); // vmrs r2, fpscr
+        assert_eq!(cpu.step(&mut mem), Err(Trap::Undefined));
+        assert_eq!(cpu.regs[PC], BASE + 8);
+        cpu.vfp.fpexc = crate::vfp::FPEXC_EN;
+        cpu.regs[2] = 0x5555;
+        cpu.step(&mut mem).unwrap();
+        assert_eq!(cpu.regs[2], 0);
+
+        // ID/FPEXC registers are privileged-only in VFPv3.
+        cpu.change_mode(USR_MODE);
+        cpu.set_pc(BASE + 12);
+        mem.load_words(BASE + 12, &[0xeef0_1a10]); // vmrs r1, fpsid in USR
+        assert_eq!(cpu.step(&mut mem), Err(Trap::Undefined));
+    }
+
+    #[test]
+    fn vfp_vmov_core_registers_and_high_registers() {
+        let (cpu, _) = run_vfp(
+            &[
+                0xee00_0a10, // vmov s0, r0
+                0xee10_1a10, // vmov r1, s0
+                0xee0f_0a90, // vmov s31, r0
+                0xee1f_2a90, // vmov r2, s31
+            ],
+            4,
+            0x13,
+            |cpu| cpu.regs[0] = 0xc049_0fdb, // -pi bits
+        );
+        assert_eq!(cpu.regs[1], 0xc049_0fdb);
+        assert_eq!(cpu.regs[2], 0xc049_0fdb);
+        assert_eq!(cpu.vfp.s(0), 0xc049_0fdb);
+        assert_eq!(cpu.vfp.s(31), 0xc049_0fdb);
+
+        let (cpu, _) = run_vfp(
+            &[
+                0xec41_0b10, // vmov d0, r0, r1
+                0xec53_2b10, // vmov r2, r3, d0  (r2 low, r3 high)
+            ],
+            2,
+            0x13,
+            |cpu| {
+                cpu.regs[0] = 0x1122_3344;
+                cpu.regs[1] = 0x5566_7788;
+            },
+        );
+        assert_eq!(cpu.vfp.d(0), 0x5566_7788_1122_3344);
+        assert_eq!(cpu.regs[2], 0x1122_3344);
+        assert_eq!(cpu.regs[3], 0x5566_7788);
+
+        // Two single-precision registers and two core registers.
+        let (cpu, _) = run_vfp(
+            &[
+                0xec41_0a10, // vmov s0, s1, r0, r1
+                0xec53_2a10, // vmov r2, r3, s0, s1
+            ],
+            2,
+            0x13,
+            |cpu| {
+                cpu.regs[0] = 0x3f80_0000;
+                cpu.regs[1] = 0x4000_0000;
+            },
+        );
+        assert_eq!(cpu.vfp.s(0), 0x3f80_0000);
+        assert_eq!(cpu.vfp.s(1), 0x4000_0000);
+        assert_eq!(cpu.regs[2], 0x3f80_0000);
+        assert_eq!(cpu.regs[3], 0x4000_0000);
+
+        // High register encodings: s29,s30,s31 and d29,d30,d31.
+        let (cpu, _) = run_vfp(
+            &[0xee7f_ea2f, 0xee7e_dbaf], // vadd.f32 s29,s30,s31; vadd.f64 d29,d30,d31
+            2,
+            0x13,
+            |cpu| {
+                cpu.vfp.set_s(30, 1.5f32.to_bits());
+                cpu.vfp.set_s(31, 2.5f32.to_bits());
+                cpu.vfp.set_d(30, 3.25f64.to_bits());
+                cpu.vfp.set_d(31, 4.75f64.to_bits());
+            },
+        );
+        assert_eq!(f32::from_bits(cpu.vfp.s(29)), 4.0);
+        assert_eq!(f64::from_bits(cpu.vfp.d(29)), 8.0);
+        // Verify aliasing: s30/s31 are not D14/D15.
+        assert_eq!(cpu.vfp.s(31), 2.5f32.to_bits());
+    }
+
+    #[test]
+    fn vfp_load_store_scalar_and_multiple() {
+        let (cpu, mut mem) = run_vfp(
+            &[
+                0xed80_0a00, // vstr s0, [r0]
+                0xedc0_0a01, // vstr s1, [r0, #4]
+                0xed80_0b02, // vstr d0, [r0, #8]
+                0xed90_2a00, // vldr s4, [r0]
+                0xedd0_2a01, // vldr s5, [r0, #4]
+                0xed90_6b02, // vldr d6, [r0, #8]
+                0xec90_0a04, // vldmia r0, {s0-s3}
+                0xeca1_0a04, // vstmia r1!, {s0-s3}
+            ],
+            8,
+            0x13,
+            |cpu| {
+                cpu.regs[0] = 0x400;
+                cpu.regs[1] = 0x600;
+                cpu.vfp.set_s(0, 0x3f80_0000);
+                cpu.vfp.set_s(1, 0x4000_0000);
+                cpu.vfp.set_s(4, 0);
+                cpu.vfp.set_s(5, 0);
+            },
+        );
+        assert_eq!(mem.read_u32(0x400).unwrap(), 0x3f80_0000);
+        assert_eq!(mem.read_u32(0x404).unwrap(), 0x4000_0000);
+        assert_eq!(mem.read_u32(0x408).unwrap(), 0x3f80_0000);
+        assert_eq!(mem.read_u32(0x40c).unwrap(), 0x4000_0000);
+        // vldr s4/s5 from [r0]/[r0,#4] and d6 from [r0,#8].
+        assert_eq!(cpu.vfp.s(4), 0x3f80_0000);
+        assert_eq!(cpu.vfp.s(5), 0x4000_0000);
+        assert_eq!(cpu.vfp.d(6), 0x4000_0000_3f80_0000);
+        // The final vstmia copied s0..s3 to 0x600 with writeback.
+        assert_eq!(mem.read_u32(0x600).unwrap(), 0x3f80_0000);
+        assert_eq!(mem.read_u32(0x604).unwrap(), 0x4000_0000);
+        assert_eq!(mem.read_u32(0x60c).unwrap(), 0x4000_0000);
+        assert_eq!(cpu.regs[1], 0x610);
+
+        // Negative scalar offset and VPUSH/VPOP with writeback.
+        let (cpu, mut mem) = run_vfp(
+            &[
+                0xed2d_0b04, // vpush {d0-d1}
+                0xecbd_2b04, // vpop {d2-d3}
+            ],
+            2,
+            0x13,
+            |cpu| {
+                cpu.regs[13] = 0x800;
+                cpu.vfp.set_d(0, 0x1122_3344_5566_7788);
+                cpu.vfp.set_d(1, 0x99aa_bbcc_ddee_ff00);
+            },
+        );
+        assert_eq!(cpu.regs[13], 0x800);
+        assert_eq!(mem.read_u32(0x7f0).unwrap(), 0x5566_7788);
+        assert_eq!(mem.read_u32(0x7f4).unwrap(), 0x1122_3344);
+        assert_eq!(mem.read_u32(0x7f8).unwrap(), 0xddee_ff00);
+        assert_eq!(mem.read_u32(0x7fc).unwrap(), 0x99aa_bbcc);
+        assert_eq!(cpu.vfp.d(2), 0x1122_3344_5566_7788);
+        assert_eq!(cpu.vfp.d(3), 0x99aa_bbcc_ddee_ff00);
+    }
+
+    #[test]
+    fn vfp_vmov_immediate_and_unary_ops() {
+        let (cpu, _) = run_vfp(
+            &[
+                0xeeb7_0a00, // vmov.f32 s0, #1.0
+                0xeef8_0a00, // vmov.f32 s1, #-2.0
+                0xeef7_0b00, // vmov.f64 d16, #1.0
+                0xeeb0_1a60, // vmov.f32 s2, s1
+                0xeeb0_0ae0, // vabs.f32 s0, s1
+                0xeeb1_0a60, // vneg.f32 s0, s1
+            ],
+            6,
+            0x13,
+            |_| {},
+        );
+        assert_eq!(f32::from_bits(cpu.vfp.s(0)), 2.0); // -(-2)
+        assert_eq!(f32::from_bits(cpu.vfp.s(1)), -2.0);
+        assert_eq!(f32::from_bits(cpu.vfp.s(2)), -2.0);
+        assert_eq!(f64::from_bits(cpu.vfp.d(16)), 1.0);
+
+        let (cpu, _) = run_vfp(
+            &[
+                0xeeb1_0ae0, // vsqrt.f32 s0, s1
+                0xeeb0_2bc1, // vabs.f64 d2, d1
+                0xeeb1_4bc3, // vsqrt.f64 d4, d3
+            ],
+            3,
+            0x13,
+            |cpu| {
+                cpu.vfp.set_s(1, 9.0f32.to_bits());
+                cpu.vfp.set_d(1, (-4.0f64).to_bits());
+                cpu.vfp.set_d(3, 6.25f64.to_bits());
+            },
+        );
+        assert_eq!(f32::from_bits(cpu.vfp.s(0)), 3.0);
+        assert_eq!(f64::from_bits(cpu.vfp.d(2)), 4.0);
+        assert_eq!(f64::from_bits(cpu.vfp.d(4)), 2.5);
+    }
+
+    #[test]
+    fn vfp_arithmetic_single_and_double() {
+        let (cpu, _) = run_vfp(
+            &[
+                0xee30_0a81, // vadd.f32 s0, s1, s2
+                0xee71_0a61, // vsub.f32 s1, s2, s3
+                0xee21_1a82, // vmul.f32 s2, s3, s4
+                0xee62_1a62, // vnmul.f32 s3, s4, s5
+                0xee82_2a83, // vdiv.f32 s4, s5, s6
+                0xee43_2a23, // vmla.f32 s5, s6, s7
+                0xee03_3ac4, // vmls.f32 s6, s7, s8
+                0xee54_3a64, // vnmla.f32 s7, s8, s9
+                0xee14_4a85, // vnmls.f32 s8, s9, s10
+            ],
+            9,
+            0x13,
+            |cpu| {
+                cpu.vfp.set_s(1, 1.5f32.to_bits());
+                cpu.vfp.set_s(2, 2.5f32.to_bits());
+                cpu.vfp.set_s(3, 4.0f32.to_bits());
+                cpu.vfp.set_s(4, 5.0f32.to_bits());
+                cpu.vfp.set_s(5, 10.0f32.to_bits());
+                cpu.vfp.set_s(6, 2.5f32.to_bits());
+                cpu.vfp.set_s(7, 4.0f32.to_bits());
+                cpu.vfp.set_s(8, 3.0f32.to_bits());
+                cpu.vfp.set_s(9, 2.0f32.to_bits());
+                cpu.vfp.set_s(10, 5.0f32.to_bits());
+            },
+        );
+        // The first eight instructions each use two earlier source regs; note
+        // some destinations overwrite values used by later instructions, so
+        // check the computed values against the documented sequence.
+        // s0 = s1+s2 = 4.0
+        assert_eq!(f32::from_bits(cpu.vfp.s(0)), 4.0);
+        // s1 = s2 - s3 = 2.5 - 4 = -1.5
+        assert_eq!(f32::from_bits(cpu.vfp.s(1)), -1.5);
+        // s2 = s3*s4 = 4*5 = 20
+        assert_eq!(f32::from_bits(cpu.vfp.s(2)), 20.0);
+        // s3 = -(s4*s5) = -50
+        assert_eq!(f32::from_bits(cpu.vfp.s(3)), -50.0);
+        // s4 = s5/s6 = 10/2.5 = 4
+        assert_eq!(f32::from_bits(cpu.vfp.s(4)), 4.0);
+        // s5 = s5 + s6*s7 = 10 + 10 = 20
+        assert_eq!(f32::from_bits(cpu.vfp.s(5)), 20.0);
+        // s6 = s6 - s7*s8 = 2.5 - 12 = -9.5
+        assert_eq!(f32::from_bits(cpu.vfp.s(6)), -9.5);
+        // s7 = -s7 - s8*s9 = -4 - 6 = -10
+        assert_eq!(f32::from_bits(cpu.vfp.s(7)), -10.0);
+        // s8 = -(s8 - s9*s10) = -(3 - 2*5) = 7
+        assert_eq!(f32::from_bits(cpu.vfp.s(8)), 7.0);
+
+        // Double-precision equivalents.
+        let (cpu, _) = run_vfp(
+            &[
+                0xee31_0b02, // vadd.f64 d0, d1, d2
+                0xee32_1b43, // vsub.f64 d1, d2, d3
+                0xee23_2b04, // vmul.f64 d2, d3, d4
+                0xee84_3b05, // vdiv.f64 d3, d4, d5
+                0xee05_4b06, // vmla.f64 d4, d5, d6
+                0xee06_5b47, // vmls.f64 d5, d6, d7
+            ],
+            6,
+            0x13,
+            |cpu| {
+                cpu.vfp.set_d(1, 1.5f64.to_bits());
+                cpu.vfp.set_d(2, 2.5f64.to_bits());
+                cpu.vfp.set_d(3, 4.0f64.to_bits());
+                cpu.vfp.set_d(4, 5.0f64.to_bits());
+                cpu.vfp.set_d(5, 10.0f64.to_bits());
+                cpu.vfp.set_d(6, 2.0f64.to_bits());
+                cpu.vfp.set_d(7, 3.0f64.to_bits());
+            },
+        );
+        assert_eq!(f64::from_bits(cpu.vfp.d(0)), 4.0);
+        assert_eq!(f64::from_bits(cpu.vfp.d(1)), -1.5);
+        assert_eq!(f64::from_bits(cpu.vfp.d(2)), 20.0);
+        assert_eq!(f64::from_bits(cpu.vfp.d(3)), 5.0 / 10.0);
+        assert_eq!(f64::from_bits(cpu.vfp.d(4)), 5.0 + 10.0 * 2.0);
+        assert_eq!(f64::from_bits(cpu.vfp.d(5)), 10.0 - 2.0 * 3.0);
+    }
+
+    #[test]
+    fn vfp_compare_sets_fpscr_nzcv() {
+        for (a, b, expected) in [
+            (2.0f32, 1.0f32, 0x2000_0000u32),
+            (1.0, 1.0, 0x6000_0000),
+            (1.0, 2.0, 0x8000_0000),
+            (f32::NAN, 1.0, 0x3000_0000),
+        ] {
+            let (cpu, _) = run_vfp(&[0xeeb4_0a60], 1, 0x13, |cpu| {
+                cpu.vfp.set_s(0, a.to_bits());
+                cpu.vfp.set_s(1, b.to_bits());
+            });
+            assert_eq!(cpu.vfp.fpscr & 0xf000_0000, expected);
+        }
+        // Compare with zero and double compare.
+        let (cpu, _) = run_vfp(&[0xeeb5_0a40], 1, 0x13, |cpu| {
+            cpu.vfp.set_s(0, (-0.0f32).to_bits());
+        });
+        assert_eq!(cpu.vfp.fpscr & 0xf000_0000, 0x6000_0000);
+        let (cpu, _) = run_vfp(&[0xeeb4_0b41], 1, 0x13, |cpu| {
+            cpu.vfp.set_d(0, (-3.0f64).to_bits());
+            cpu.vfp.set_d(1, 1.0f64.to_bits());
+        });
+        assert_eq!(cpu.vfp.fpscr & 0xf000_0000, 0x8000_0000);
+        // VCMPE with NaN raises IOC.
+        let (cpu, _) = run_vfp(&[0xeeb4_0ae0], 1, 0x13, |cpu| {
+            cpu.vfp.set_s(0, f32::NAN.to_bits());
+            cpu.vfp.set_s(1, 1.0f32.to_bits());
+        });
+        assert_eq!(cpu.vfp.fpscr & 0xf000_0000, 0x3000_0000);
+        assert_ne!(cpu.vfp.fpscr & crate::vfp::FPSCR_IOC, 0);
+    }
+
+    #[test]
+    fn vfp_convert_integer_float_and_rounding() {
+        let (cpu, _) = run_vfp(
+            &[
+                0xeeb8_0ae0, // vcvt.f32.s32 s0, s1
+                0xeef8_0a41, // vcvt.f32.u32 s1, s2
+                0xeeb8_2be1, // vcvt.f64.s32 d2, s3
+            ],
+            3,
+            0x13,
+            |cpu| {
+                cpu.vfp.set_s(1, (-7i32) as u32);
+                cpu.vfp.set_s(2, 0xffff_fff0);
+                cpu.vfp.set_s(3, (-1000i32) as u32);
+            },
+        );
+        assert_eq!(f32::from_bits(cpu.vfp.s(0)), -7.0);
+        assert_eq!(f32::from_bits(cpu.vfp.s(1)), 0xffff_fff0u32 as f32);
+        assert_eq!(f64::from_bits(cpu.vfp.d(2)), -1000.0);
+
+        let (cpu, _) = run_vfp(
+            &[
+                0xeebd_0ae0, // vcvt.s32.f32 s0, s1 (truncate)
+                0xeefc_0ac1, // vcvt.u32.f32 s1, s2 (truncate)
+                0xeebd_1a61, // vcvtr.s32.f32 s2, s3 (FPSCR rounding)
+                0xeefd_1bc3, // vcvt.s32.f64 s3, d3
+            ],
+            4,
+            0x13,
+            |cpu| {
+                cpu.vfp.set_s(1, (-2.9f32).to_bits());
+                cpu.vfp.set_s(2, 123.75f32.to_bits());
+                cpu.vfp.set_s(3, 2.5f32.to_bits());
+                cpu.vfp.set_d(3, (-42.9f64).to_bits());
+                // FPSCR round to nearest even by default.
+            },
+        );
+        assert_eq!(cpu.vfp.s(0), (-2i32) as u32);
+        assert_eq!(cpu.vfp.s(1), 123);
+        assert_eq!(cpu.vfp.s(2), 2); // ties to even
+        assert_eq!(cpu.vfp.s(3), (-42i32) as u32);
+
+        // VCVTR honors FPSCR rounding: +inf on 2.5 -> 3, -inf on -2.5 -> -3.
+        let (cpu, _) = run_vfp(&[0xeebd_0a60], 1, 0x13, |cpu| {
+            cpu.vfp.fpscr |= 1 << 22; // round toward +inf
+            cpu.vfp.set_s(1, 2.5f32.to_bits());
+        });
+        assert_eq!(cpu.vfp.s(0), 3);
+        let (cpu, _) = run_vfp(&[0xeebd_0a60], 1, 0x13, |cpu| {
+            cpu.vfp.fpscr |= 2 << 22; // round toward -inf
+            cpu.vfp.set_s(1, (-2.5f32).to_bits());
+        });
+        assert_eq!(cpu.vfp.s(0), (-3i32) as u32);
+
+        // Saturation on out-of-range and NaN -> 0 with IOC.
+        let (cpu, _) = run_vfp(&[0xeebd_0ae0, 0xeefc_0ac1], 2, 0x13, |cpu| {
+            cpu.vfp.set_s(1, 1.0e20f32.to_bits());
+            cpu.vfp.set_s(2, (-1.0f32).to_bits());
+        });
+        assert_eq!(cpu.vfp.s(0), i32::MAX as u32);
+        assert_eq!(cpu.vfp.s(1), 0);
+        assert_ne!(cpu.vfp.fpscr & crate::vfp::FPSCR_IOC, 0);
+        let (cpu, _) = run_vfp(&[0xeebd_0ae0], 1, 0x13, |cpu| {
+            cpu.vfp.set_s(1, f32::NAN.to_bits());
+        });
+        assert_eq!(cpu.vfp.s(0), 0);
+        assert_ne!(cpu.vfp.fpscr & crate::vfp::FPSCR_IOC, 0);
+    }
+
+    #[test]
+    fn vfp_fixed_point_and_float_format_conversions() {
+        let (cpu, _) = run_vfp(
+            &[
+                0xeebe_0acc, // vcvt.s32.f32 s0, s0, #8
+                0xeeba_0acc, // vcvt.f32.s32 s0, s0, #8
+                0xeebe_0a44, // vcvt.s16.f32 s0, s0, #8
+                0xeeba_0a44, // vcvt.f32.s16 s0, s0, #8
+            ],
+            4,
+            0x13,
+            |cpu| cpu.vfp.set_s(0, 3.75f32.to_bits()),
+        );
+        assert_eq!(cpu.vfp.s(0), 3.75f32.to_bits());
+
+        let (cpu, _) = run_vfp(&[0xeebe_0acc, 0xeeba_0acc], 2, 0x13, |cpu| {
+            cpu.vfp.set_s(0, (-2.5f32).to_bits())
+        });
+        assert_eq!(cpu.vfp.s(0), (-2.5f32).to_bits());
+
+        // Double container fixed-point is sign-extended to 64 bits.
+        let (cpu, _) = run_vfp(&[0xeebe_0bcc], 1, 0x13, |cpu| {
+            cpu.vfp.set_d(0, (-2.5f64).to_bits())
+        });
+        let fixed_bits = cpu.vfp.d(0);
+        assert_eq!(fixed_bits, (-640i64) as u64);
+        let (cpu, _) = run_vfp(&[0xeeba_0bcc], 1, 0x13, |cpu| cpu.vfp.set_d(0, fixed_bits));
+        assert_eq!(f64::from_bits(cpu.vfp.d(0)), -2.5);
+
+        // Float <-> double conversion.
+        let (cpu, _) = run_vfp(
+            &[
+                0xeeb7_2ae0, // vcvt.f64.f32 d2, s1
+                0xeeb7_0bc1, // vcvt.f32.f64 s0, d1
+            ],
+            2,
+            0x13,
+            |cpu| {
+                cpu.vfp.set_s(1, 1.25f32.to_bits());
+                cpu.vfp.set_d(1, (-3.5f64).to_bits());
+            },
+        );
+        assert_eq!(f64::from_bits(cpu.vfp.d(2)), 1.25);
+        assert_eq!(f32::from_bits(cpu.vfp.s(0)), -3.5);
+    }
+
+    #[test]
+    fn vfp_half_precision_conversions() {
+        // Half 0x3e00 = 1.5; 0x4200 = 3.0.
+        let (cpu, _) = run_vfp(
+            &[
+                0xeeb2_0a60, // vcvtb.f32.f16 s0, s1 (bottom half)
+                0xeef2_0ac1, // vcvtt.f32.f16 s1, s2 (top half)
+                0xeeb3_1a61, // vcvtb.f16.f32 s2, s3 (bottom)
+                0xeef3_1ac2, // vcvtt.f16.f32 s3, s4 (top)
+                0xeeb2_4b62, // vcvtb.f64.f16 d4, s5
+                0xeef3_2b45, // vcvtb.f16.f64 s5, d5
+            ],
+            6,
+            0x13,
+            |cpu| {
+                cpu.vfp.set_s(1, 0x0000_3e00); // bottom = 1.5
+                cpu.vfp.set_s(2, 0x4200_0000); // top = 3.0
+                cpu.vfp.set_s(3, 1.5f32.to_bits());
+                cpu.vfp.set_s(4, 2.0f32.to_bits());
+                cpu.vfp.set_s(5, 0x0000_3e00); // bottom = 1.5
+                cpu.vfp.set_d(5, 2.0f64.to_bits());
+            },
+        );
+        assert_eq!(f32::from_bits(cpu.vfp.s(0)), 1.5);
+        assert_eq!(f32::from_bits(cpu.vfp.s(1)), 3.0);
+        assert_eq!(cpu.vfp.s(2) & 0xffff, 0x3e00);
+        assert_eq!(cpu.vfp.s(3) >> 16, 0x4000); // 2.0 in top half
+        assert_eq!(f64::from_bits(cpu.vfp.d(4)), 1.5);
+        assert_eq!(cpu.vfp.s(5) & 0xffff, 0x4000); // 2.0 bottom half
+    }
+
+    #[test]
+    fn neon_reports_clean_undefined_trap() {
+        // Unconditional-space NEON: vadd.i32 d0, d1, d2.
+        let mut cpu = Cpu::new();
+        cpu.cp15.write(1, 0, 0, 2, 0x00f0_0000);
+        cpu.vfp.fpexc = crate::vfp::FPEXC_EN;
+        cpu.set_pc(BASE);
+        let mut mem = Memory::<0x1000>::new();
+        mem.load_words(BASE, &[0xf221_0802]);
+        assert_eq!(cpu.step(&mut mem), Err(Trap::Undefined));
+        assert_eq!(cpu.regs[PC], BASE);
+
+        // Conditional-space NEON scalar move: vmov.32 d0[0], r0.
+        cpu.vfp.d[0] = 0;
+        mem.load_words(BASE, &[0xee00_0b10]);
+        assert_eq!(cpu.step(&mut mem), Err(Trap::Undefined));
+        assert_eq!(cpu.regs[PC], BASE);
+        assert_eq!(cpu.vfp.d(0), 0);
     }
 
     #[test]
@@ -3403,5 +4347,39 @@ mod tests {
         assert_eq!(cpu.cp15.vector_base(), 0xffff_0000);
         cpu.take_irq();
         assert_eq!(cpu.regs[PC], 0xffff_0018);
+    }
+
+    #[test]
+    fn vfp_invalid_encoding_traps_cleanly() {
+        // VFP data-processing with bit4 clear but an unallocated "other DP"
+        // sub-opcode (opc2 = 6, VRINT-like on ARMv8) must be Undefined.
+        let mut cpu = Cpu::new();
+        cpu.cp15.write(1, 0, 0, 2, 0x00f0_0000);
+        cpu.vfp.fpexc = crate::vfp::FPEXC_EN;
+        cpu.set_pc(BASE);
+        let mut mem = Memory::<0x1000>::new();
+        mem.load_words(BASE, &[0xeeb6_0ae0]);
+        assert_eq!(cpu.step(&mut mem), Err(Trap::Undefined));
+        assert_eq!(cpu.regs[PC], BASE);
+    }
+
+    #[test]
+    fn vfp_sqrt_rounding_accuracy() {
+        // sqrt(2) in f32 and f64 plus very large/small normals.
+        let (cpu, _) = run_vfp(&[0xeeb1_0ae0], 1, 0x13, |cpu| {
+            cpu.vfp.set_s(1, 2.0f32.to_bits());
+        });
+        assert_eq!(cpu.vfp.s(0), 0x3fb5_04f3);
+        let (cpu, _) = run_vfp(&[0xeeb1_0bc1], 1, 0x13, |cpu| {
+            cpu.vfp.set_d(1, 2.0f64.to_bits());
+        });
+        assert_eq!(cpu.vfp.d(0), 0x3ff6_a09e_667f_3bcd);
+
+        let (cpu, _) = run_vfp(&[0xeeb1_0bc1, 0xeeb1_1bc2], 2, 0x13, |cpu| {
+            cpu.vfp.set_d(1, 1.0e300f64.to_bits());
+            cpu.vfp.set_d(2, 1.0e-300f64.to_bits());
+        });
+        assert_eq!(cpu.vfp.d(0), 1.0e150f64.to_bits());
+        assert_eq!(cpu.vfp.d(1), 1.0e-150f64.to_bits());
     }
 }

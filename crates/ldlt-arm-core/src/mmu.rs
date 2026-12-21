@@ -318,6 +318,29 @@ impl Cp15 {
         self.enabled
     }
 
+    /// Current CPACR value (`c1, c0, 2`).
+    pub fn cpacr(&self) -> u32 {
+        self.cpacr
+    }
+
+    /// Whether access to `coproc` is permitted in the current mode.
+    ///
+    /// Each CP10/CP11 field in CPACR is two bits: `00` denies access,
+    /// `01` permits privileged modes only, `11` permits all modes, and `10`
+    /// is reserved/denied.  The VFP layer calls this before executing any
+    /// CP10/CP11 instruction so the kernel's lazy VFP trap path works.
+    pub fn coprocessor_access(&self, coproc: u8, privileged: bool) -> bool {
+        if !(10..=11).contains(&coproc) {
+            return false;
+        }
+        let shift = 20 + 2 * (u32::from(coproc) - 10);
+        match (self.cpacr >> shift) & 3 {
+            1 => privileged,
+            3 => true,
+            _ => false,
+        }
+    }
+
     /// Interrupt vector base controlled by `SCTLR.V` / `SCTLR.VE`.
     ///
     /// Matches JS: the base moves to `0xffff_0000` for `V=1` only while

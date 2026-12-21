@@ -1,16 +1,18 @@
 #!/usr/bin/env node
 // Headless gate for the wasm32 Linux boot: load the selected kernel's blobs
-// (--kernel 2.6|3.19|4.19|5.15|6.19) for either the `brix` build (Brix Desktop
-// + Lodolite System Manager) or the `generic` build (BusyBox shell only, no
-// Brix/Manager auto-start), drive to the expected console, switch to the shell
-// with lowercase `s` when needed, then run a couple of commands. If
-// DIR/share.bin exists it is loaded as the read-only /mnt/share tree; otherwise
-// the built-in DemoFs (README + hello.txt) is used.
-//   node scripts/linux-wasm-check.mjs [--dir DIR] [--variant brix|generic]
+// (--kernel 2.6|3.19|4.19|5.15|6.19) for the `brix` build (Brix Desktop +
+// Lodolite System Manager), the `generic` build (BusyBox shell only, no
+// Brix/Manager auto-start), or (on 3.19 only) the `alpine` build (Alpine rootfs
+// with apk). Drive to the expected console, switch to the shell with lowercase
+// `s` when needed, then run a couple of commands. If DIR/share.bin exists it is
+// loaded as the read-only /mnt/share tree; otherwise the built-in DemoFs
+// (README + hello.txt) is used.
+//   node scripts/linux-wasm-check.mjs [--dir DIR] [--variant brix|generic|alpine]
 //        [--kernel 2.6|3.19|4.19|5.15|6.19]
 //
-// Exits 0 only if the expected console appears, the guest answers `busybox`
-// and shell arithmetic correctly, and (for brix) the manager stats are shown.
+// Exits 0 only if the expected console appears, the guest answers the
+// variant's shell smoke checks correctly, and (for brix) the manager stats are
+// shown.
 
 import { existsSync, readFileSync } from "node:fs";
 import { gunzipSync } from "node:zlib";
@@ -43,6 +45,7 @@ const KERNELS = {
   "3.19": {
     label: "3.19.8",
     base: "0x00800000",
+    alpineInitramfs: "initramfs-3.19.8-alpine.cpio.gz",
     assets: [
       { file: "vexpress-brix-3.19.dtb", kind: 0, label: "dtb" },
       { file: "Image-3.19.8.gz", kind: 1, label: "kernel", gunzip: true },
@@ -106,7 +109,7 @@ function parseArgs(argv) {
       case "-h":
       case "--help":
         console.log(
-          "usage: node scripts/linux-wasm-check.mjs [--dir DIR] [--variant brix|generic] [--kernel 2.6|3.19|4.19|5.15|6.19] [--ram MB] [--mhz N]",
+          "usage: node scripts/linux-wasm-check.mjs [--dir DIR] [--variant brix|generic|alpine] [--kernel 2.6|3.19|4.19|5.15|6.19] [--ram MB] [--mhz N]",
         );
         process.exit(0);
         break;
@@ -119,8 +122,14 @@ function parseArgs(argv) {
     console.error(`unknown kernel: ${opts.kernel} (expected 2.6, 3.19, 4.19, 5.15, or 6.19)`);
     process.exit(2);
   }
-  if (opts.variant !== "brix" && opts.variant !== "generic") {
-    console.error(`unknown variant: ${opts.variant} (expected brix or generic)`);
+  if (opts.variant !== "brix" && opts.variant !== "generic" && opts.variant !== "alpine") {
+    console.error(`unknown variant: ${opts.variant} (expected brix, generic, or alpine)`);
+    process.exit(2);
+  }
+  if (opts.variant === "alpine" && !KERNELS[opts.kernel].alpineInitramfs) {
+    console.error(
+      `variant alpine is only supported for kernel 3.19 (requested kernel ${opts.kernel})`,
+    );
     process.exit(2);
   }
   return opts;
@@ -178,10 +187,12 @@ async function main() {
   };
 
   for (const asset of kernel.assets) {
-    const file =
-      asset.kind === 2 && opts.variant === "generic"
-        ? asset.file.replace(/\.cpio\.gz$/, "-generic.cpio.gz")
-        : asset.file;
+    let file = asset.file;
+    if (asset.kind === 2 && opts.variant === "generic") {
+      file = asset.file.replace(/\.cpio\.gz$/, "-generic.cpio.gz");
+    } else if (asset.kind === 2 && opts.variant === "alpine") {
+      file = kernel.alpineInitramfs;
+    }
     let bytes = readFileSync(off(file));
     if (asset.gunzip) bytes = gunzipSync(bytes);
     if (bytes.length > w.linux_asset_cap()) {
@@ -257,6 +268,10 @@ async function main() {
     console.error("generic variant should boot straight to the BusyBox shell:\n" + text);
     process.exit(1);
   }
+  if (opts.variant === "alpine" && (sawManager(text) || !sawPrompt(text))) {
+    console.error("alpine variant should boot straight to the Alpine shell (~ #):\n" + text);
+    process.exit(1);
+  }
   console.log(
     `reached ${sawManager(text) ? "system manager" : "shell"}: ` +
       `${(steps / 1e6).toFixed(1)}M steps in ${(bootMs / 1000).toFixed(1)}s ` +
@@ -294,57 +309,79 @@ async function main() {
   }
 
   const expectations =
-    kernel.mode === "atags"
+    opts.variant === "alpine"
       ? [
-          { input: "busybox 2>&1 | head -n 1\r", want: /BusyBox v1\.38\.0/ },
-          { input: "echo MATH=$((2+3*4))\r", want: /MATH=14/ },
-          { input: "busybox --list | wc -l\r", want: /133/ },
-          ...(shareLoaded
-            ? [
-                { input: "ls /mnt/share\r", want: /mcroot/ },
-                { input: "ls /mnt/share/mcroot/usr/bin/mc\r", want: /usr\/bin\/mc/ },
-                { input: "mount | grep /mnt/share\r", want: /type 9p/ },
-              ]
-            : []),
-          ...(opts.variant === "generic"
-            ? [
-                {
-                  input: "test -x /usr/bin/brix && echo HAS_BRIX || echo NO_BRIX\r",
-                  want: /NO_BRIX/,
-                },
-              ]
-            : []),
-          { input: "echo 2.6-shell-ok\r", want: /2\.6-shell-ok/ },
-          { input: "uname -a\r", want: /2\.6\.39\.4/ },
+          {
+            input: "printf 'ALPINE_RELEASE='; cat /etc/alpine-release\r",
+            want: /ALPINE_RELEASE=\d+\.\d+/,
+          },
+          { input: "apk --version\r", want: /apk-tools \d/ },
+          { input: "echo ALPINE_WASM_OK\r", want: /ALPINE_WASM_OK/ },
         ]
-      : [
-          { input: "busybox 2>&1 | head -n 1\r", want: /BusyBox v1\.38\.0/ },
-          { input: "echo MATH=$((2+3*4))\r", want: /MATH=14/ },
-          ...(shareLoaded
-            ? [
-                { input: "ls /mnt/share\r", want: /mcroot/ },
-                { input: "ls /mnt/share/mcroot/usr/bin/mc\r", want: /usr\/bin\/mc/ },
-              ]
-            : [
-                { input: "ls /mnt/share\r", want: /hello\.txt/ },
-                { input: "cat /mnt/share/hello.txt\r", want: /Hello from the wasm32 host share!/ },
-              ]),
-          ...(opts.variant === "generic"
-            ? [
-                {
-                  input: "test -x /usr/bin/brix && echo HAS_BRIX || echo NO_BRIX\r",
-                  want: /NO_BRIX/,
-                },
-              ]
-            : []),
-          { input: "echo RUST_WASM_OK\r", want: /RUST_WASM_OK/ },
-        ];
+      : kernel.mode === "atags"
+        ? [
+            { input: "busybox 2>&1 | head -n 1\r", want: /BusyBox v1\.38\.0/ },
+            { input: "echo MATH=$((2+3*4))\r", want: /MATH=14/ },
+            { input: "busybox --list | wc -l\r", want: /133/ },
+            ...(shareLoaded
+              ? [
+                  { input: "ls /mnt/share\r", want: /mcroot/ },
+                  { input: "ls /mnt/share/mcroot/usr/bin/mc\r", want: /usr\/bin\/mc/ },
+                  { input: "mount | grep /mnt/share\r", want: /type 9p/ },
+                ]
+              : []),
+            ...(opts.variant === "generic"
+              ? [
+                  {
+                    input: "test -x /usr/bin/brix && echo HAS_BRIX || echo NO_BRIX\r",
+                    want: /NO_BRIX/,
+                  },
+                ]
+              : []),
+            { input: "echo 2.6-shell-ok\r", want: /2\.6-shell-ok/ },
+            { input: "uname -a\r", want: /2\.6\.39\.4/ },
+          ]
+        : [
+            { input: "busybox 2>&1 | head -n 1\r", want: /BusyBox v1\.38\.0/ },
+            { input: "echo MATH=$((2+3*4))\r", want: /MATH=14/ },
+            ...(shareLoaded
+              ? [
+                  { input: "ls /mnt/share\r", want: /mcroot/ },
+                  { input: "ls /mnt/share/mcroot/usr/bin/mc\r", want: /usr\/bin\/mc/ },
+                ]
+              : [
+                  { input: "ls /mnt/share\r", want: /hello\.txt/ },
+                  {
+                    input: "cat /mnt/share/hello.txt\r",
+                    want: /Hello from the wasm32 host share!/,
+                  },
+                ]),
+            ...(opts.variant === "generic"
+              ? [
+                  {
+                    input: "test -x /usr/bin/brix && echo HAS_BRIX || echo NO_BRIX\r",
+                    want: /NO_BRIX/,
+                  },
+                ]
+              : []),
+            { input: "echo RUST_WASM_OK\r", want: /RUST_WASM_OK/ },
+          ];
 
   for (const check of expectations) {
+    // Alpine's dynamically linked shell/apk need many more steps than the
+    // static BusyBox rootfs to echo and run a command.
+    const maxSlices = opts.variant === "alpine" ? 128 : 8;
     send(check.input);
-    for (let i = 0; i < 8; i += 1) runSlice();
-    text = screen();
-    if (!check.want.test(text)) {
+    let matched = false;
+    for (let i = 0; i < maxSlices; i += 1) {
+      runSlice();
+      text = screen();
+      if (check.want.test(text)) {
+        matched = true;
+        break;
+      }
+    }
+    if (!matched) {
       console.error(`missing ${check.want} after ${JSON.stringify(check.input)}\n` + text);
       process.exit(1);
     }
@@ -352,7 +389,12 @@ async function main() {
   }
 
   // With guest echo back on, the typed line should be visible too.
-  if (kernel.mode !== "atags" && !/echo RUST_WASM_OK/.test(text)) {
+  if (opts.variant === "alpine") {
+    if (!/echo ALPINE_WASM_OK/.test(text)) {
+      console.error("guest echo did not come back:\n" + text);
+      process.exit(1);
+    }
+  } else if (kernel.mode !== "atags" && !/echo RUST_WASM_OK/.test(text)) {
     console.error("guest echo did not come back:\n" + text);
     process.exit(1);
   }

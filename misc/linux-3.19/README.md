@@ -56,17 +56,21 @@ The same kernel boots in the browser through `ldlt-arm`'s wasm32 machine:
 wasm32 module. The guest's PL011 is wired straight into the terminal parser,
 and the committed `web/linux/share.bin` archive backs `/mnt/share`.
 
-The console exposes both build variants:
+The console exposes three build variants:
 
 - `?variant=brix` (default): Brix on Linux, with the subset Brix Desktop on the
   virtual GPU and the Lodolite System Manager on `ttyAMA0`;
 - `?variant=generic`: the original BusyBox-only initramfs, with no Brix Desktop
-  or System Manager auto-starting.
+  or System Manager auto-starting;
+- `?variant=alpine` (3.19 only): Alpine Linux 3.19.9 `armhf` minirootfs with
+  `apk`, built by `misc/alpine-3.19/build-initramfs.sh`. Guest package
+  downloads use the host relay's `/alpine/*` proxy (`http://10.0.2.2:8765/alpine`).
 
 ```sh
 sh web/linux/build.sh
 node scripts/linux-wasm-check.mjs --dir web/linux --variant brix --kernel 3.19
 node scripts/linux-wasm-check.mjs --dir web/linux --variant generic --kernel 3.19
+node scripts/linux-wasm-check.mjs --dir web/linux --variant alpine --kernel 3.19
 sh web/linux/serve.sh
 ```
 
@@ -167,7 +171,7 @@ Starting from `vexpress_defconfig`, the builder changes:
 |---|---|---|
 | `SMP`, `NR_CPUS` | off, 1 | single core; no SCU/TWD/PSCI |
 | `VMSPLIT_2G` → `VMSPLIT_3G` | 3G | `arm-core` implements `TTBCR.N=0` only |
-| `VFP`, `NEON` | off | no VFP/NEON hardware |
+| `VFP`, `NEON` | on | VFPv3/vfp state in `ldlt-arm-core`; enables Alpine `armhf` hard-float userspace (NEON not advertised yet) |
 | `OABI_COMPAT`, `FPE_NWFPE` | on | existing FPA/OABI userspace |
 | `KUSER_HELPERS` | on | old userspace expects the vector page |
 | `CPU_IDLE` | off | `WFI`/`WFE` are not decoded |
@@ -177,15 +181,21 @@ Starting from `vexpress_defconfig`, the builder changes:
 
 ## Required CPU-core fixes
 
-These are in the published `ldlt-arm-core` 0.1.3 (and in the sibling
-checkout used for development):
+These are in `ldlt-arm-core` (the published 0.1.3 plus VFPv3 work in this
+workspace):
 
-1. **CP15 identification registers.** 3.19 reads `ID_ISAR3` (and can read the
+1. **VFPv3/NEON state.** The 3.19 kernel now boots with `CONFIG_VFP=y` and
+   `CONFIG_NEON=y`; `ldlt-arm-core` implements VFPv3 data processing,
+   load/store, conversions, CP10/CP11, CPACR/FPEXC gating and lazy-enable
+   traps so Alpine `armhf` binaries run. NEON instructions still trap
+   undefined and HWCAP_NEON is not advertised.
+
+2. **CP15 identification registers.** 3.19 reads `ID_ISAR3` (and can read the
    rest of `ID_PFR1`, `ID_DFR0`, `ID_AFR0`, `ID_MMFR2/3`, `ID_ISAR1–5`).
    The core previously trapped them as undefined instructions.
-2. **DSB/DMB/ISB option nibble.** 3.19 uses `dsb ishst` (`0xf57ff04a`), not
+3. **DSB/DMB/ISB option nibble.** 3.19 uses `dsb ishst` (`0xf57ff04a`), not
    only the option-`0xf` encoding the decoder accepted.
-3. **CP14 debug probe.** `get_debug_arch()` reads the debug coprocessor.
+4. **CP14 debug probe.** `get_debug_arch()` reads the debug coprocessor.
    `rbrix` now treats CP14 as a zero-valued, write-ignoring debug unit
    instead of vectoring it as an undefined instruction.
 
@@ -219,7 +229,7 @@ the full high bank. The native `rbrix` machine still backs a fixed 128 MiB.
 
 ## Notes
 
-- The raw `Image` is 6.34 MB, loaded at `0x8000`. It ends below the initramfs
+- The raw `Image` is 6.37 MB, loaded at `0x8000`. It ends below the initramfs
   at `0x0080_0000`.
 - The DTB is compiled with the container's `dtc`, not `make dtbs`, so it can
   stay outside the kernel tree.

@@ -55,6 +55,10 @@ panics.
 - CPSR/SPSR, mode switching, IRQ/FIQ/exception delivery.
 - `Bus` and `Host` seams; `Memory<N>` for tests and small harnesses.
 - CP15 register file and section/page translation through `MmuFault`.
+- VFPv3 hard-float state and instructions (D0-D31/S0-S31, FPSCR/FPEXC,
+  CP10/CP11 access gating, lazy-enable traps, load/store, arithmetic,
+  compare, conversions). NEON opcodes currently trap undefined and HWCAP_NEON
+  is not advertised.
 - `Op`, `StepInfo`, `Cpsr`, and `Trap` for tracing and diagnostics.
 
 This is not a complete ARMv7 system: Thumb, a full exception/vector model, and
@@ -72,8 +76,8 @@ cargo clippy --all-targets -- -D warnings
 cargo build --target wasm32-unknown-unknown
 ```
 
-52 unit tests cover decode/execute, flags, modes, exceptions, and the step loop.
-18 integration tests cover MMU translation and faults.
+68 unit tests cover decode/execute, flags, modes, exceptions, the step loop,
+and VFPv3. 19 integration tests cover MMU translation and faults.
 
 ## Lineage
 

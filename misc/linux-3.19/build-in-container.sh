@@ -64,9 +64,10 @@ scripts/config --set-val NR_CPUS 1
 # arm-core's MMU implements TTBCR.N=0 / TTBR0 only. Keep the 3G split.
 scripts/config --disable VMSPLIT_2G
 scripts/config --enable VMSPLIT_3G
-# No VFP/NEON hardware. Use the existing FPA initramfs through OABI/NWFPE.
-scripts/config --disable VFP
-scripts/config --disable NEON
+# The emulated Cortex-A9 core provides VFPv3/NEON state. Keep FPA/NWFPE for
+# legacy OABI binaries while enabling hardware floating point for Alpine/armhf.
+scripts/config --enable VFP
+scripts/config --enable NEON
 scripts/config --enable OABI_COMPAT
 scripts/config --enable FPE_NWFPE
 scripts/config --enable FPE_NWFPE_XP
@@ -87,7 +88,7 @@ echo "==> olddefconfig"
 make ARCH=arm CROSS_COMPILE="$CROSS" olddefconfig
 
 echo "==> final config (selected options)"
-grep -E '^(CONFIG_(SMP|NR_CPUS|VMSPLIT_3G|VMSPLIT_2G|VFP|NEON|OABI_COMPAT|FPE_NWFPE|KUSER_HELPERS|CPU_IDLE|ARM_ARCH_TIMER|THUMB2_KERNEL|ARM_LPAE|ARM_PATCH_PHYS_VIRT|RD_LZO|CC_STACKPROTECTOR|RANDOMIZE_BASE|BLK_DEV_INITRD|RD_LZO|VIRTIO_MMIO|NET_9P_VIRTIO|9P_FS|DEVTMPFS|SERIAL_AMBA_PL011_CONSOLE|ARCH_VEXPRESS|ARM_TIMER_SP804)=|# CONFIG_(SMP|VMSPLIT_2G|VFP|NEON|CPU_IDLE|ARM_ARCH_TIMER|THUMB2_KERNEL|ARM_LPAE|CC_STACKPROTECTOR) is not set)' .config || true
+grep -E '^(CONFIG_(SMP|NR_CPUS|VMSPLIT_3G|VMSPLIT_2G|VFP|VFPv3|NEON|OABI_COMPAT|FPE_NWFPE|KUSER_HELPERS|CPU_IDLE|ARM_ARCH_TIMER|THUMB2_KERNEL|ARM_LPAE|ARM_PATCH_PHYS_VIRT|RD_LZO|CC_STACKPROTECTOR|RANDOMIZE_BASE|BLK_DEV_INITRD|RD_LZO|VIRTIO_MMIO|NET_9P_VIRTIO|9P_FS|DEVTMPFS|SERIAL_AMBA_PL011_CONSOLE|ARCH_VEXPRESS|ARM_TIMER_SP804)=|# CONFIG_(SMP|VMSPLIT_2G|VFP|NEON|CPU_IDLE|ARM_ARCH_TIMER|THUMB2_KERNEL|ARM_LPAE|CC_STACKPROTECTOR) is not set)' .config || true
 
 echo "==> building Image"
 make -j"$JOBS" ARCH=arm CROSS_COMPILE="$CROSS" \

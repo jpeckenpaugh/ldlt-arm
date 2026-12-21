@@ -2,6 +2,11 @@
 
 ## Unreleased
 
+- Added VFPv3 hard-float support: D0-D31/S0-S31 state, FPSCR/FPEXC,
+  CP10/CP11 and CPACR/FPEXC gating with lazy-enable traps, VFP load/store,
+  moves, arithmetic, compare, conversions (including fixed-point/half), and
+  system-register access. NEON remains unimplemented and traps undefined;
+  HWCAP_NEON is not advertised.
 - Added the ARMv6 signed most-significant-word multiply family
   (`SMMUL`/`SMMULR`, `SMMLA`/`SMMLAR`, `SMMLS`/`SMMLSR`). Rust's ARMv6 float
   formatting emits `smmul` for constant division, which previously trapped as

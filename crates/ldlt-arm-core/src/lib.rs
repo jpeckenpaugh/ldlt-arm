@@ -38,6 +38,7 @@ pub mod cpu;
 pub mod host;
 pub mod mmu;
 pub mod trap;
+pub mod vfp;
 
 #[cfg(test)]
 extern crate std;
@@ -50,3 +51,4 @@ pub use mmu::{
     PERMISSION_FAULT_SECTION, TRANS_FAULT_PAGE, TRANS_FAULT_SECTION,
 };
 pub use trap::Trap;
+pub use vfp::Vfp;

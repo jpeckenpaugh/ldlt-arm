@@ -572,7 +572,16 @@ export class UserNet {
     let body = new Uint8Array(0);
     try {
       if (typeof this.fetchImpl !== "function") throw new Error("fetch unavailable");
-      const url = /^https?:\/\//i.test(req.path) ? req.path : new URL(req.path, this.baseUrl || undefined).toString();
+      let target = req.path;
+      if (/^https?:\/\//i.test(target)) {
+        // A guest using proxy-style absolute-form requests still targets the
+        // virtual gateway; route its path through the same-origin relay proxy
+        // instead of asking the browser to fetch 10.0.2.2 directly.
+        const parsed = new URL(target);
+        const host = (parsed.hostname || "").split(".").map(Number);
+        if (host.length === 4 && isVirtualIp(host)) target = parsed.pathname + parsed.search;
+      }
+      const url = new URL(target, this.baseUrl || undefined).toString();
       const headers = {};
       const skip = new Set(["host", "connection", "content-length", "transfer-encoding", "user-agent", "accept-encoding"]);
       for (const [name, value] of Object.entries(req.headers)) {

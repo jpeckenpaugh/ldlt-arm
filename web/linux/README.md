@@ -13,7 +13,7 @@ GPU window) and the Lodolite terminal;
 maps keys and the Brix canvas, publishes host time, and keeps snapshot metadata
 variant-aware.
 
-Five kernel generations and two build variants are bundled:
+Five kernel generations and three build variants are bundled:
 
 | `?kernel=` | Kernel | Initramfs base | Boot method |
 | --- | --- | --- | --- |
@@ -27,20 +27,42 @@ Five kernel generations and two build variants are bundled:
 | --- | --- | --- |
 | `brix` (default) | `initramfs-<kernel>.cpio.gz` | Brix Desktop (800×600) + Lodolite System Manager on `ttyAMA0` |
 | `generic` | `initramfs-<kernel>-generic.cpio.gz` | Original BusyBox-only rootfs; boots straight to `~ #`, with no Brix Desktop or System Manager auto-starting |
+| `alpine` (3.19 only) | `initramfs-3.19.8-alpine.cpio.gz` | Alpine Linux 3.19.9 `armhf` rootfs with `apk`; boots to an Alpine `~ #` shell |
+
+The Alpine variant is hard-float/VFP and uses the 3.19 kernel built with
+`CONFIG_VFP=y`/`CONFIG_NEON=y`; the `ldlt-arm-core` CPU models VFPv3 (`armhf`
+does not require NEON, which is not advertised yet). It is selectable in the
+Build selector for kernel 3.19 only. Its `/etc/apk/repositories` points at the
+host relay's plain-HTTP `/alpine/*` mirror (`http://10.0.2.2:8765/alpine/...`),
+so guest `apk` needs no DNS or TLS; run it with the same relay/dev server as
+`?opencode=1`:
+
+```sh
+# in the sibling ldlt-brix checkout, with make opencode-relay running:
+make opencode-wasm-serve
+# then open http://localhost:8080/linux/?kernel=3.19&variant=alpine
+apk update
+apk add --no-cache nano
+```
+
+`/alpine/*` is proxied by `opencode-relay.mjs` to the Alpine CDN (override with
+`OPENCODE_ALPINE_MIRROR`). A plain `serve.sh`/Python static server serves the
+Alpine rootfs but does not proxy package downloads.
 
 The header RAM selector offers 64, 128, 256, and 512 MiB (plus 32 MiB on 2.6).
 Tiers above 256 MiB keep the fixed VExpress device window free by moving the
 extra RAM into a second bank at `0x20000000`, patched into the DTB/ATAGS by the
 wasm boot layer. The header Speed selector changes host emulation slice budget
 per animation frame only; guest time is fixed at 1 µs per retired instruction,
-and there is no Clock control. Snapshots are disabled above 128 MiB and in
-`?opencode=1` mode.
+and there is no Clock control. Snapshots are disabled above 128 MiB, in
+`?opencode=1` mode, and in the Alpine variant.
 
-The `/` landing page links both variants (and the header offers a Build selector
-that rewrites `?variant=` while keeping the chosen kernel). Bare `/linux/` links
-remain the Brix variant; add `?variant=generic` for the original shell-only
-build. Snapshot metadata includes the variant so a Brix snapshot is never
-restored into a generic boot.
+The `/` landing page links the Brix and generic variants (and the header offers
+a Build selector that rewrites `?variant=` while keeping the chosen kernel;
+Alpine is offered when kernel 3.19 is selected). Bare `/linux/` links remain the
+Brix variant; add `?variant=generic` for the original shell-only build or
+`?kernel=3.19&variant=alpine` for Alpine. Snapshot metadata includes the
+variant so snapshots are never restored across variants.
 
 ## Build the wasm module
 
@@ -66,7 +88,11 @@ sh web/linux/serve.sh 9000     # custom port
 Serve `web/` as the document root so the demo stays at `/linux/`;
 `linux.js` fetches `./linux-machine.wasm`, `./Image-*`, the selected
 variant's `./initramfs-*` archive, `./vexpress-*.dtb`, and `./share.bin`
-relative to that path.
+relative to that path. Rebuild the Alpine asset with:
+
+```sh
+sh misc/alpine-3.19/build-initramfs.sh
+```
 
 Equivalently, by hand:
 
@@ -94,6 +120,7 @@ same in both variants.
 | `Image-*.gz` | gzip-compressed kernel `Image` files |
 | `initramfs-*.cpio.gz` | Brix build: BusyBox 1.38.0 + `/usr/bin/brix` + System Manager initramfs (gzip; 3.19 rejects LZO) |
 | `initramfs-*-generic.cpio.gz` | Generic build: original BusyBox 1.38.0 initramfs (gzip); shell only, no Brix/Manager auto-start |
+| `initramfs-3.19.8-alpine.cpio.gz` | Alpine Linux 3.19.9 `armhf` minirootfs + custom `/init` (built by `misc/alpine-3.19/build-initramfs.sh`) |
 | `vexpress-brix-*.dtb` | Compiled board DTBs |
 | `share.bin` | Packed read-only 9P `/mnt/share` tree (see below) |
 | `linux-machine.wasm` | Built by `build.sh`; not committed |
