@@ -14,6 +14,10 @@ use alloc::string::String;
 use alloc::vec::Vec;
 use core::fmt::Write;
 
+use ldlt_arm_devs::{RAM_HIGH_BASE, RAM_LOW_MAX};
+
+const MIB: u32 = 1024 * 1024;
+
 /// Terminates the ATAG list.
 pub const ATAG_NONE: u32 = 0x0000_0000;
 /// `ATAG_CORE`: flags, page size, root device.
@@ -29,16 +33,20 @@ pub const ATAG_CMDLINE: u32 = 0x5441_0009;
 
 /// Build the default Linux command line for an ATAGS boot.
 ///
-/// The MiB value is zero-padded to three digits to mirror the fixed-width
-/// `mem=NNNM` string the browser machine writes (32 MiB becomes `032`).
+/// Tiers up to 256 MiB use the zero-padded `mem=NNNM` form (32 MiB becomes
+/// `032`); larger tiers omit `mem=` so Linux consumes the split ATAG_MEM banks
+/// and add `vmalloc=224M` for the high bank.
 pub fn command_line(ram_mb: u32) -> String {
+    if ram_mb * MIB > RAM_LOW_MAX as u32 {
+        // The high bank sits above the fixed MMIO/GIC window and ends at
+        // 0x3000_0000 for 512 MiB. 2.6's ARM vmalloc window ends at
+        // 0xf800_0000, so reserve 128 MiB to move the lowmem cutoff high
+        // enough to direct-map the whole bank.
+        return String::from("console=ttyAMA0 vmalloc=128M rdinit=/init");
+    }
     let mut out = String::with_capacity(48);
     // `write!` to a String cannot fail.
-    let _ = write!(
-        out,
-        "console=ttyAMA0 mem={:03}M rdinit=/init",
-        ram_mb.min(999)
-    );
+    let _ = write!(out, "console=ttyAMA0 mem={:03}M rdinit=/init", ram_mb);
     out
 }
 
@@ -63,10 +71,17 @@ pub fn build_atags(ram_size: u32, initrd_base: u32, initrd_len: u32, cmdline: &[
     push_word(&mut blob, 0);
     push_word(&mut blob, 0);
 
-    // ATAG_MEM: the emulator maps RAM at physical 0.
+    // ATAG_MEM: up to 256 MiB at physical 0, then the rest in a high bank
+    // above the fixed VExpress MMIO/GIC window.
+    let low_size = ram_size.min(RAM_LOW_MAX as u32);
     push_header(&mut blob, 4, ATAG_MEM);
-    push_word(&mut blob, ram_size);
+    push_word(&mut blob, low_size);
     push_word(&mut blob, 0);
+    if ram_size > low_size {
+        push_header(&mut blob, 4, ATAG_MEM);
+        push_word(&mut blob, ram_size - low_size);
+        push_word(&mut blob, RAM_HIGH_BASE);
+    }
 
     // ATAG_INITRD2: compressed ramdisk start/size.
     if initrd_len != 0 {
@@ -105,6 +120,11 @@ mod tests {
         assert_eq!(command_line(128), "console=ttyAMA0 mem=128M rdinit=/init");
         assert_eq!(command_line(32), "console=ttyAMA0 mem=032M rdinit=/init");
         assert_eq!(command_line(64), "console=ttyAMA0 mem=064M rdinit=/init");
+        assert_eq!(command_line(256), "console=ttyAMA0 mem=256M rdinit=/init");
+        assert_eq!(
+            command_line(512),
+            "console=ttyAMA0 vmalloc=128M rdinit=/init"
+        );
     }
 
     #[test]
@@ -155,6 +175,24 @@ mod tests {
         assert_eq!(blob.len() % 4, 0);
         let words = words(&blob);
         assert_eq!(words[words.len() - 2..], [0, ATAG_NONE]);
+    }
+
+    #[test]
+    fn split_512_emits_two_mem_tags() {
+        let blob = build_atags(512 * MIB, 0, 0, b"x");
+        let words = words(&blob);
+        let at = words
+            .iter()
+            .position(|word| *word == ATAG_MEM)
+            .expect("ATAG_MEM");
+        // Size=4, tag=MEM, size=256M, start=0, then high bank at 0x20000000.
+        assert_eq!(words[at - 1], 4);
+        assert_eq!(words[at + 1], 256 * MIB);
+        assert_eq!(words[at + 2], 0);
+        assert_eq!(words[at + 3], 4);
+        assert_eq!(words[at + 4], ATAG_MEM);
+        assert_eq!(words[at + 5], 256 * MIB);
+        assert_eq!(words[at + 6], RAM_HIGH_BASE);
     }
 
     #[test]

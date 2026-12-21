@@ -17,7 +17,7 @@
 	#size-cells = <1>;
 
 	chosen {
-		bootargs = "rw root=/dev/ram0 console=ttyAMA0 earlyprintk mem=064M";
+		bootargs = "rw root=/dev/ram0 console=ttyAMA0 earlyprintk vmalloc=224M";
 		stdout-path = &v2m_serial0;
 		linux,initrd-start = <@INITRD_START@>;
 		linux,initrd-end = <@INITRD_END@>;
@@ -41,7 +41,7 @@
 
 	memory@0 {
 		device_type = "memory";
-		reg = <0x00000000 0x04000000>; /* 64 MB */
+		reg = <0x00000000 0x04000000 0x00000000 0x00000000>; /* patched at boot: low bank + optional high bank */
 	};
 
 	gic: interrupt-controller@1e001000 {

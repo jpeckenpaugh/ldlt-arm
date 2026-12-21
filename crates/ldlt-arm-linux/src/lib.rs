@@ -8,8 +8,8 @@
  * - [`profile`]: kernel boot profiles (Linux 2.6 through 6.19), initramfs load
  *   addresses, RAM tiers, and default RAM sizes;
  * - [`atags`]: the pre-device-tree ATAGS builder and command-line generation;
- * - [`dtb`]: device-tree magic validation and the fixed-width `mem=NNNM` boot
- *   argument patcher;
+ * - [`dtb`]: device-tree magic validation plus memory-bank and initrd
+ *   patchers;
  * - [`runner`]: a deterministic [`runner::Runner`] that owns a [`ldlt_arm_core::Cpu`]
  *   and a [`ldlt_arm_devs::Machine`] and implements the Linux trap policy.
  *
@@ -41,7 +41,7 @@ pub mod runner;
 extern crate std;
 
 pub use atags::{build_atags, command_line as atags_command_line};
-pub use dtb::{patch_dtb_mem, validate_dtb, DTB_MAGIC};
+pub use dtb::{patch_dtb_initrd, patch_dtb_mem, validate_dtb, DTB_MAGIC};
 pub use error::BootError;
 /// Re-exported so wasm/native hosts can name the 9P `HostFs` seam without a
 /// duplicate crate version.

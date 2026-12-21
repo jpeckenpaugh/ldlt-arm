@@ -2,6 +2,10 @@
 
 ## Unreleased
 
+- Add a guest RAM layout with a high bank at `0x2000_0000` above the fixed
+  MMIO/GIC window, exposed through `RAM_LOW_MAX`/`RAM_HIGH_BASE`,
+  `Ram::with_guest_layout`, and `Machine::new_guest`/`with_9p_guest`. The
+  backing store stays compact (no allocation for the physical hole).
 - Add the memory-mapped Brix virtual GPU display window (`0x10020000`): a
   static 800x600 RGBA8888 VRAM surface, guest commit sequence, and bounded
   host-to-guest input ring for the JS hypervisor canvas bridge.

@@ -66,7 +66,7 @@ pub const UNDEFINED_REPEAT_LIMIT: u32 = 4096;
 /// Smallest supported guest RAM tier.
 pub const MIN_RAM_MB: u32 = 32;
 /// Largest supported guest RAM tier.
-pub const MAX_RAM_MB: u32 = 128;
+pub const MAX_RAM_MB: u32 = 512;
 
 const MIB: u32 = 1024 * 1024;
 const MIN_INITRAMFS_BASE: u32 = IMAGE_BASE + 0x0010_0000;
@@ -198,7 +198,7 @@ impl Runner {
     /// defaults and can be changed with [`Runner::set_ram_mb`] and
     /// [`Runner::set_initramfs_base`].
     pub fn new(profile: BootProfile, ram_size: usize) -> Self {
-        Self::with_machine(profile, Machine::new(ram_size), ram_size)
+        Self::with_machine(profile, Machine::new_guest(ram_size), ram_size)
     }
 
     /// Create a runner whose machine exports `host` as a virtio-9P share under
@@ -209,7 +209,11 @@ impl Runner {
         host: Box<dyn HostFs>,
         tag: &[u8],
     ) -> Self {
-        Self::with_machine(profile, Machine::with_9p(ram_size, host, tag), ram_size)
+        Self::with_machine(
+            profile,
+            Machine::with_9p_guest(ram_size, host, tag),
+            ram_size,
+        )
     }
 
     fn with_machine(profile: BootProfile, machine: Machine, ram_size: usize) -> Self {
@@ -408,19 +412,20 @@ impl Runner {
                 if magic != dtb::DTB_MAGIC {
                     return Err(BootError::DtbBadMagic { found: magic });
                 }
-                // Keep the DTB initrd handoff in sync with the actually loaded
-                // (possibly repacked) initramfs, matching the wasm host.
-                if self.dtb_len != 0 && self.initramfs_len != 0 {
-                    let start = DTB_BASE as usize;
-                    let end = start + self.dtb_len as usize;
-                    if let Some(dtb_bytes) =
-                        self.machine.ram_mut().as_mut_slice().get_mut(start..end)
-                    {
-                        dtb::patch_dtb_initrd(
-                            dtb_bytes,
-                            self.initramfs_base,
-                            self.initramfs_base.wrapping_add(self.initramfs_len),
-                        );
+                // Keep the memory banks and initrd handoff in sync with the
+                // selected RAM tier and the actually loaded (possibly
+                // repacked) initramfs, matching the wasm host.
+                if self.dtb_len != 0 {
+                    let len = self.dtb_len as usize;
+                    if let Some(dtb_bytes) = self.machine.ram_mut().slice_mut(DTB_BASE, len) {
+                        let _ = dtb::patch_dtb_mem(dtb_bytes, self.ram_mb);
+                        if self.initramfs_len != 0 {
+                            dtb::patch_dtb_initrd(
+                                dtb_bytes,
+                                self.initramfs_base,
+                                self.initramfs_base.wrapping_add(self.initramfs_len),
+                            );
+                        }
                     }
                 }
                 DTB_BASE

@@ -126,23 +126,6 @@ function parseArgs(argv) {
   return opts;
 }
 
-function patchDtbRam(bytes, mb) {
-  const prefix = [0x6d, 0x65, 0x6d, 0x3d];
-  for (let i = 0; i + 8 <= bytes.length; i += 1) {
-    if (prefix.some((b, j) => bytes[i + j] !== b)) continue;
-    if (bytes[i + 4] < 0x30 || bytes[i + 4] > 0x39) continue;
-    if (bytes[i + 5] < 0x30 || bytes[i + 5] > 0x39) continue;
-    if (bytes[i + 6] < 0x30 || bytes[i + 6] > 0x39) continue;
-    if (bytes[i + 7] !== 0x4d) continue;
-    const digits = String(mb).padStart(3, "0");
-    bytes[i + 4] = digits.charCodeAt(0);
-    bytes[i + 5] = digits.charCodeAt(1);
-    bytes[i + 6] = digits.charCodeAt(2);
-    return bytes;
-  }
-  throw new Error("DTB bootargs have no mem=NNNM tier");
-}
-
 const decoder = new TextDecoder("utf-8", { fatal: false });
 
 async function main() {
@@ -160,6 +143,14 @@ async function main() {
   const { instance } = await WebAssembly.instantiate(wasmBytes, {});
   const w = instance.exports;
 
+  // Set RAM before any other export that lazily constructs the wasm Runner so
+  // the dynamic allocator grows memory for the requested tier.
+  if (opts.ram) {
+    if (typeof w.linux_set_ram_mb !== "function") throw new Error("wasm has no linux_set_ram_mb");
+    const rc = w.linux_set_ram_mb(opts.ram);
+    if (rc !== 0) throw new Error(`linux_set_ram_mb(${opts.ram}) returned ${rc}`);
+  }
+
   if (typeof w.linux_set_initramfs_base === "function") {
     const rc = w.linux_set_initramfs_base(Number(kernel.base));
     if (rc !== 0) throw new Error(`linux_set_initramfs_base(${kernel.base}) returned ${rc}`);
@@ -173,12 +164,6 @@ async function main() {
   }
   const clockRc = w.linux_set_time_scale(ns);
   if (clockRc !== 0) throw new Error(`linux_set_time_scale(${ns}) returned ${clockRc}`);
-
-  if (kernel.mode === "atags" && opts.ram) {
-    if (typeof w.linux_set_ram_mb !== "function") throw new Error("wasm has no linux_set_ram_mb");
-    const rc = w.linux_set_ram_mb(opts.ram);
-    if (rc !== 0) throw new Error(`linux_set_ram_mb(${opts.ram}) returned ${rc}`);
-  }
 
   const mem = () => new Uint8Array(w.memory.buffer);
   const screen = () => {
@@ -199,7 +184,6 @@ async function main() {
         : asset.file;
     let bytes = readFileSync(off(file));
     if (asset.gunzip) bytes = gunzipSync(bytes);
-    if (asset.kind === 0 && opts.ram) bytes = patchDtbRam(bytes, opts.ram);
     if (bytes.length > w.linux_asset_cap()) {
       throw new Error(`${asset.label} does not fit the staging buffer`);
     }

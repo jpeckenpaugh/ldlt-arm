@@ -8,8 +8,9 @@
 > derives the Brix-on-Linux variant stored in `web/linux/initramfs-*.cpio.gz`.
 
 4.19 is the next LTS after 3.19 and the same Versatile Express A9 board. It
-boots on `ldlt-arm-core` + `ldlt-arm-devs` with the same 64 MiB guest and the
-same BusyBox 1.38.0 rootfs as the 3.19 image. The browser console exposes it
+boots on `ldlt-arm-core` + `ldlt-arm-devs` with the same 64 MiB default guest
+(selectable 64–512 MiB in the browser) and the same BusyBox 1.38.0 rootfs as
+the 3.19 image. The browser console exposes it
 as the `4.19.325` option next to `3.19.8`.
 
 ## Build
@@ -61,8 +62,9 @@ prompts and can actually be disabled.
 
 ## Device tree
 
-`vexpress-brix-4.19.dts.in` is deliberately minimal: CPU, GIC, 64 MiB RAM,
-PL011, SP804 and virtio-9p. The UART and timer use fixed clocks (24 MHz and
+`vexpress-brix-4.19.dts.in` is deliberately minimal: CPU, GIC, 64 MiB default
+RAM (`memory@0` has a second bank for up to 512 MiB), PL011, SP804 and
+virtio-9p. The UART and timer use fixed clocks (24 MHz and
 1 MHz), so the console and clocksource do not depend on the SP810/VExpress
 config-bridge. There is no `arm,vexpress,config-bus`, `sysreg`, `dcc` or
 poweroff node; the kernel boots without them. `bootargs` includes `nokaslr`.

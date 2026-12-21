@@ -1,5 +1,13 @@
 # Changelog
 
+## Unreleased
+
+- Replace the static 192 MiB arena with a coalescing free-list allocator that
+  grows wasm linear memory on demand for the selected guest RAM tier.
+- Add `linux_set_ram_mb` support for 32–512 MiB; DTB memory banks and ATAGS are
+  patched from the wasm boot layer, with the high bank above the device window.
+- Use the shared DTB `/memory` and initrd patchers from `ldlt-arm-linux`.
+
 ## 0.1.0 — 2026-12-14
 
 - Extracted the wasm32 Linux machine from `arm-rs-livive-net` commit `727229c`

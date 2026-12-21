@@ -88,10 +88,20 @@ pub struct Machine {
 }
 
 impl Machine {
-    /// Build a machine with `ram_size` bytes of RAM.
+    /// Build a machine with `ram_size` bytes of contiguous RAM at physical 0.
     pub fn new(ram_size: usize) -> Self {
+        Self::with_ram(Ram::new(ram_size))
+    }
+
+    /// Build a Brix guest machine: up to 256 MiB at physical zero and any
+    /// additional RAM in a high bank above the fixed MMIO/GIC window.
+    pub fn new_guest(ram_size: usize) -> Self {
+        Self::with_ram(Ram::with_guest_layout(ram_size))
+    }
+
+    fn with_ram(ram: Ram) -> Self {
         Self {
-            ram: Ram::new(ram_size),
+            ram,
             sysreg: SysRegs::new(),
             sysctl: SysCtrl::new(),
             uart: Uart::new(),
@@ -109,6 +119,13 @@ impl Machine {
     /// the guest under the 9P mount `tag`.
     pub fn with_9p(ram_size: usize, host: Box<dyn HostFs>, tag: &[u8]) -> Self {
         let mut machine = Self::new(ram_size);
+        machine.install_9p(host, tag);
+        machine
+    }
+
+    /// Guest-layout sibling of [`Machine::with_9p`].
+    pub fn with_9p_guest(ram_size: usize, host: Box<dyn HostFs>, tag: &[u8]) -> Self {
+        let mut machine = Self::new_guest(ram_size);
         machine.install_9p(host, tag);
         machine
     }
@@ -376,7 +393,7 @@ impl Machine {
     }
 
     fn read8(&mut self, addr: u32) -> Result<u8, Trap> {
-        if (addr as usize) < self.ram.len() {
+        if self.ram.contains(addr, 1) {
             return self.ram.read_u8(addr);
         }
         if let Some(offset) = Self::gpu_offset(addr) {
@@ -390,7 +407,7 @@ impl Machine {
     }
 
     fn write8(&mut self, addr: u32, value: u8) -> Result<(), Trap> {
-        if (addr as usize) < self.ram.len() {
+        if self.ram.contains(addr, 1) {
             return self.ram.write_u8(addr, value);
         }
         if let Some(offset) = Self::gpu_offset(addr) {
@@ -413,7 +430,7 @@ impl Machine {
     }
 
     fn read16(&mut self, addr: u32) -> Result<u16, Trap> {
-        if (addr as usize) < self.ram.len() {
+        if self.ram.contains(addr, 2) {
             return self.ram.read_u16(addr);
         }
         if addr & 1 != 0 {
@@ -430,7 +447,7 @@ impl Machine {
     }
 
     fn write16(&mut self, addr: u32, value: u16) -> Result<(), Trap> {
-        if (addr as usize) < self.ram.len() {
+        if self.ram.contains(addr, 2) {
             return self.ram.write_u16(addr, value);
         }
         if addr & 1 != 0 {
@@ -456,7 +473,7 @@ impl Machine {
     }
 
     fn read32(&mut self, addr: u32) -> Result<u32, Trap> {
-        if (addr as usize) < self.ram.len() {
+        if self.ram.contains(addr, 4) {
             return self.ram.read_u32(addr);
         }
         if addr & 3 == 0 {
@@ -476,7 +493,7 @@ impl Machine {
     }
 
     fn write32(&mut self, addr: u32, value: u32) -> Result<(), Trap> {
-        if (addr as usize) < self.ram.len() {
+        if self.ram.contains(addr, 4) {
             return self.ram.write_u32(addr, value);
         }
         if addr & 3 == 0 {

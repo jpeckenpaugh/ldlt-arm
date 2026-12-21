@@ -6,8 +6,9 @@ full Lodolite Brix web appliance — including its 2p and 4p gaming scenarios
 and multi-display missions — lives at <https://brix.lodolite.studio/>.
 
 This browser console boots Linux on the `ldlt-arm` A32 core: the
-`ldlt-arm-linux-wasm` cdylib owns the whole machine (128 MiB RAM, PL011,
-SP804, GIC-400, 9P share, Brix virtual GPU window) and the Lodolite terminal;
+`ldlt-arm-linux-wasm` cdylib owns the whole machine (selectable 64–512 MiB
+guest RAM, plus 32 MiB on 2.6; PL011, SP804, GIC-400, 9P share, Brix virtual
+GPU window) and the Lodolite terminal;
 `linux.js` selects the kernel and build variant, schedules `linux_run` slices,
 maps keys and the Brix canvas, publishes host time, and keeps snapshot metadata
 variant-aware.
@@ -26,6 +27,14 @@ Five kernel generations and two build variants are bundled:
 | --- | --- | --- |
 | `brix` (default) | `initramfs-<kernel>.cpio.gz` | Brix Desktop (800×600) + Lodolite System Manager on `ttyAMA0` |
 | `generic` | `initramfs-<kernel>-generic.cpio.gz` | Original BusyBox-only rootfs; boots straight to `~ #`, with no Brix Desktop or System Manager auto-starting |
+
+The header RAM selector offers 64, 128, 256, and 512 MiB (plus 32 MiB on 2.6).
+Tiers above 256 MiB keep the fixed VExpress device window free by moving the
+extra RAM into a second bank at `0x20000000`, patched into the DTB/ATAGS by the
+wasm boot layer. The header Speed selector changes host emulation slice budget
+per animation frame only; guest time is fixed at 1 µs per retired instruction,
+and there is no Clock control. Snapshots are disabled above 128 MiB and in
+`?opencode=1` mode.
 
 The `/` landing page links both variants (and the header offers a Build selector
 that rewrites `?variant=` while keeping the chosen kernel). Bare `/linux/` links

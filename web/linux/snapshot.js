@@ -362,6 +362,26 @@ export async function tryRestoreSnapshot(wasm, meta) {
   let buffer;
   try {
     buffer = memoryBuffer(wasm);
+    if (record.byteLength % 65536 !== 0) {
+      await discard(key);
+      return false;
+    }
+    const currentPages = buffer.byteLength / 65536;
+    const targetPages = record.byteLength / 65536;
+    if (targetPages < currentPages) {
+      // A fresh instance already grew beyond the snapshot: cannot shrink.
+      await discard(key);
+      return false;
+    }
+    if (targetPages > currentPages) {
+      try {
+        wasm.memory.grow(targetPages - currentPages);
+      } catch {
+        await discard(key);
+        return false;
+      }
+      buffer = memoryBuffer(wasm);
+    }
   } catch {
     return false;
   }

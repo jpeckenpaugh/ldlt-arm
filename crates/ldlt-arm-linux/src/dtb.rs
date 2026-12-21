@@ -1,10 +1,11 @@
 /*!
  * Device tree blob helpers.
  *
- * The VExpress DTBs carry a fixed-width `mem=NNNM` boot argument. Guests use
- * that string rather than the `/memory` node size to decide how much RAM to
- * manage, so the selected RAM tier is applied by rewriting the three digits in
- * place. This is a straight port of the browser host's `patchDtbRam`.
+ * The Brix DTBs describe `/memory` with room for two `(base, size)` banks.
+ * Rewriting those banks applies the selected RAM tier without rebuilding the
+ * DTB: up to 256 MiB at physical zero, then any remainder at `0x2000_0000`
+ * above the fixed VExpress MMIO/GIC window. The `/chosen` initrd bounds are
+ * patched separately to track the actually loaded initramfs.
  */
 
 /// Big-endian DTB magic (`0xd00d_feed`).
@@ -27,37 +28,120 @@ pub fn validate_dtb(bytes: &[u8]) -> Result<u32, BootError> {
     Ok(magic)
 }
 
-/// Rewrite the first `mem=NNNM` boot argument to `mem=<mb>M`.
+use ldlt_arm_devs::RAM_HIGH_BASE;
+
+/// Rewrite the `/memory` node's `reg` property for a Brix guest RAM tier.
 ///
-/// `mb` must fit in three decimal digits. The patcher scans for the ASCII bytes
-/// `mem=`, requires exactly three digits followed by `M`, and replaces only the
-/// digits. Returns [`BootError::DtbMissingMemTier`] when no such argument exists.
+/// The node carries room for two `(base, size)` pairs. Up to 256 MiB stays in
+/// the low bank at physical zero; larger tiers keep that low bank at 256 MiB
+/// and put the rest at [`RAM_HIGH_BASE`] above the fixed VExpress MMIO and GIC
+/// window. The unused second entry is zero-sized (ignored by Linux).
 pub fn patch_dtb_mem(bytes: &mut [u8], mb: u32) -> Result<(), BootError> {
-    if mb > 999 {
+    const MIB: u32 = 1024 * 1024;
+    const LOW_MAX_MB: u32 = 256;
+    if !(crate::runner::MIN_RAM_MB..=crate::runner::MAX_RAM_MB).contains(&mb) || mb % 4 != 0 {
         return Err(BootError::RamOutOfRange(mb));
     }
-    let digits = [
-        b'0' + ((mb / 100) % 10) as u8,
-        b'0' + ((mb / 10) % 10) as u8,
-        b'0' + (mb % 10) as u8,
-    ];
-    if bytes.len() < 8 {
+    let (value_off, len) = find_fdt_property(bytes, b"reg", |name| {
+        name == b"memory" || name.starts_with(b"memory@")
+    })
+    .ok_or(BootError::DtbMissingMemTier)?;
+    if len < 8 || (mb > LOW_MAX_MB && len < 16) {
         return Err(BootError::DtbMissingMemTier);
     }
-    for i in 0..=bytes.len() - 8 {
-        if &bytes[i..i + 4] != b"mem=" {
-            continue;
-        }
-        if !bytes[i + 4..i + 7].iter().all(u8::is_ascii_digit) {
-            continue;
-        }
-        if bytes[i + 7] != b'M' {
-            continue;
-        }
-        bytes[i + 4..i + 7].copy_from_slice(&digits);
-        return Ok(());
+    let bank0_size = mb.min(LOW_MAX_MB) * MIB;
+    let bank1_base = if mb > LOW_MAX_MB { RAM_HIGH_BASE } else { 0 };
+    let bank1_size = mb.saturating_sub(LOW_MAX_MB) * MIB;
+    let words = [0u32, bank0_size, bank1_base, bank1_size];
+    let entries = if len >= 16 { 4 } else { 2 };
+    for (i, word) in words[..entries].iter().enumerate() {
+        let off = value_off + i * 4;
+        let slot = bytes
+            .get_mut(off..off + 4)
+            .ok_or(BootError::DtbMissingMemTier)?;
+        slot.copy_from_slice(&word.to_be_bytes());
     }
-    Err(BootError::DtbMissingMemTier)
+    Ok(())
+}
+
+/// Locate a property value inside the first flat-device-tree node matching
+/// `node_match`, returning `(value_offset, length)`.
+fn find_fdt_property<F>(bytes: &[u8], prop_name: &[u8], node_match: F) -> Option<(usize, usize)>
+where
+    F: Fn(&[u8]) -> bool,
+{
+    if read_be_u32(bytes, 0)? != DTB_MAGIC {
+        return None;
+    }
+    let totalsize = read_be_u32(bytes, 4)? as usize;
+    let off_struct = read_be_u32(bytes, 8)? as usize;
+    let off_strings = read_be_u32(bytes, 12)? as usize;
+    let size_strings = read_be_u32(bytes, 32)? as usize;
+    let size_struct = read_be_u32(bytes, 36)? as usize;
+    let end_struct = off_struct.checked_add(size_struct)?;
+    let end_strings = off_strings.checked_add(size_strings)?;
+    if totalsize > bytes.len() || end_struct > totalsize || end_strings > totalsize {
+        return None;
+    }
+    let mut pos = off_struct;
+    let mut depth = 0usize;
+    let mut matched_depth = None;
+    while pos.checked_add(4)? <= end_struct {
+        let token = read_be_u32(bytes, pos)?;
+        pos += 4;
+        match token {
+            1 => {
+                let name_start = pos;
+                let mut nul = pos;
+                while nul < end_struct && bytes[nul] != 0 {
+                    nul += 1;
+                }
+                if nul >= end_struct {
+                    return None;
+                }
+                pos = (nul + 4) & !3;
+                depth += 1;
+                // FDT root is depth 1, so top-level nodes such as /memory
+                // are depth 2.
+                if depth == 2 && node_match(&bytes[name_start..nul]) {
+                    matched_depth = Some(depth);
+                }
+            }
+            2 => {
+                if matched_depth == Some(depth) {
+                    matched_depth = None;
+                }
+                depth = depth.saturating_sub(1);
+            }
+            3 => {
+                let len = read_be_u32(bytes, pos)? as usize;
+                let nameoff = read_be_u32(bytes, pos + 4)? as usize;
+                pos += 8;
+                let value_end = pos.checked_add(len)?;
+                if value_end > end_struct {
+                    return None;
+                }
+                let name_start = off_strings.checked_add(nameoff)?;
+                if name_start < end_strings {
+                    let mut name_end = name_start;
+                    while name_end < end_strings && bytes[name_end] != 0 {
+                        name_end += 1;
+                    }
+                    if name_end < end_strings
+                        && matched_depth == Some(depth)
+                        && &bytes[name_start..name_end] == prop_name
+                    {
+                        return Some((pos, len));
+                    }
+                }
+                pos = (value_end + 3) & !3;
+            }
+            4 => {}
+            9 => break,
+            _ => return None,
+        }
+    }
+    None
 }
 
 fn read_be_u32(bytes: &[u8], offset: usize) -> Option<u32> {
@@ -149,17 +233,58 @@ pub fn patch_dtb_initrd(dtb: &mut [u8], start: u32, end: u32) -> bool {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use alloc::vec;
     use alloc::vec::Vec;
 
-    fn dtb_with_bootargs(bootargs: &[u8]) -> Vec<u8> {
-        // Magic + padding, then a plausible bootargs string. The patcher does
-        // not parse the FDT structure; it scans for the fixed-width token.
-        let mut bytes = Vec::new();
-        bytes.extend_from_slice(&DTB_MAGIC.to_be_bytes());
-        bytes.extend_from_slice(&[0u8; 12]);
-        bytes.extend_from_slice(bootargs);
-        bytes.push(0);
-        bytes
+    fn dtb_with_memory(reg_len: usize) -> Vec<u8> {
+        let mut blob = vec![0u8; 40];
+        let off_struct = blob.len() as u32;
+        // Root node with an empty name (4-byte header + 4-byte padded name).
+        blob.extend_from_slice(&1u32.to_be_bytes());
+        blob.extend_from_slice(b"\0\0\0\0");
+        // FDT_BEGIN_NODE "memory@0" (padded to 12 bytes).
+        blob.extend_from_slice(&1u32.to_be_bytes());
+        blob.extend_from_slice(b"memory@0\0\0\0\0");
+        // FDT_PROP "reg": len, nameoff=0, value.
+        blob.extend_from_slice(&3u32.to_be_bytes());
+        blob.extend_from_slice(&(reg_len as u32).to_be_bytes());
+        blob.extend_from_slice(&0u32.to_be_bytes());
+        let value_off = blob.len();
+        blob.extend(core::iter::repeat(0u8).take(reg_len));
+        while blob.len() % 4 != 0 {
+            blob.push(0);
+        }
+        blob.extend_from_slice(&2u32.to_be_bytes()); // END_NODE (memory)
+        blob.extend_from_slice(&2u32.to_be_bytes()); // END_NODE (root)
+        blob.extend_from_slice(&9u32.to_be_bytes()); // END
+        let size_struct = blob.len() as u32 - off_struct;
+        let off_strings = blob.len() as u32;
+        blob.extend_from_slice(b"reg\0");
+        let size_strings = 4u32;
+        let total = blob.len() as u32;
+        blob[0..4].copy_from_slice(&DTB_MAGIC.to_be_bytes());
+        blob[4..8].copy_from_slice(&total.to_be_bytes());
+        blob[8..12].copy_from_slice(&off_struct.to_be_bytes());
+        blob[12..16].copy_from_slice(&off_strings.to_be_bytes());
+        blob[16..20].copy_from_slice(&40u32.to_be_bytes()); // mem rsvmap
+        blob[20..24].copy_from_slice(&17u32.to_be_bytes()); // version
+        blob[24..28].copy_from_slice(&16u32.to_be_bytes()); // last comp
+        blob[32..36].copy_from_slice(&size_strings.to_be_bytes());
+        blob[36..40].copy_from_slice(&size_struct.to_be_bytes());
+        // sanity marker unused by the patcher: value offset is exposed via
+        // `memory_value_offset` below.
+        let _ = value_off;
+        blob
+    }
+
+    fn u32_at(bytes: &[u8], off: usize) -> u32 {
+        u32::from_be_bytes([bytes[off], bytes[off + 1], bytes[off + 2], bytes[off + 3]])
+    }
+
+    fn memory_words(bytes: &[u8], count: usize) -> Vec<u32> {
+        // Find the reg value in the test node: header 40 + root node 8 +
+        // memory node 16 + prop header 12 = offset 76.
+        (0..count).map(|i| u32_at(bytes, 76 + i * 4)).collect()
     }
 
     #[test]
@@ -181,38 +306,46 @@ mod tests {
         );
     }
 
-    fn bootargs(bytes: &[u8]) -> &str {
-        core::str::from_utf8(&bytes[16..])
-            .unwrap()
-            .trim_end_matches('\0')
-    }
-
     #[test]
-    fn patches_first_mem_tier() {
-        let mut bytes = dtb_with_bootargs(b"console=ttyAMA0 mem=064M rdinit=/init");
+    fn patches_small_tiers_in_low_bank_only() {
+        let mut bytes = dtb_with_memory(16);
         patch_dtb_mem(&mut bytes, 128).unwrap();
-        let text = bootargs(&bytes);
-        assert!(text.contains("mem=128M"));
-        assert!(!text.contains("mem=064M"));
+        assert_eq!(memory_words(&bytes, 4), [0, 128 * 1024 * 1024, 0, 0]);
     }
 
     #[test]
-    fn pads_small_tiers_to_three_digits() {
-        let mut bytes = dtb_with_bootargs(b"mem=128M");
+    fn patches_256_mib_at_low_bank() {
+        let mut bytes = dtb_with_memory(16);
+        patch_dtb_mem(&mut bytes, 256).unwrap();
+        assert_eq!(memory_words(&bytes, 4), [0, 256 * 1024 * 1024, 0, 0]);
+    }
+
+    #[test]
+    fn patches_512_mib_with_high_bank_above_devices() {
+        let mut bytes = dtb_with_memory(16);
+        patch_dtb_mem(&mut bytes, 512).unwrap();
+        assert_eq!(
+            memory_words(&bytes, 4),
+            [0, 256 * 1024 * 1024, RAM_HIGH_BASE, 256 * 1024 * 1024]
+        );
+    }
+
+    #[test]
+    fn legacy_eight_byte_reg_only_supports_low_tiers() {
+        let mut bytes = dtb_with_memory(8);
         patch_dtb_mem(&mut bytes, 64).unwrap();
-        assert_eq!(bootargs(&bytes), "mem=064M");
+        assert_eq!(memory_words(&bytes, 2), [0, 64 * 1024 * 1024]);
+        let mut bytes = dtb_with_memory(8);
+        assert_eq!(
+            patch_dtb_mem(&mut bytes, 512),
+            Err(BootError::DtbMissingMemTier)
+        );
     }
 
     #[test]
-    fn skips_near_misses() {
-        let mut bytes = dtb_with_bootargs(b"mem=12M mem=12xM mem=064M");
-        patch_dtb_mem(&mut bytes, 32).unwrap();
-        assert_eq!(bootargs(&bytes), "mem=12M mem=12xM mem=032M");
-    }
-
-    #[test]
-    fn missing_tier_is_an_error() {
-        let mut bytes = dtb_with_bootargs(b"console=ttyAMA0");
+    fn missing_memory_node_is_an_error() {
+        let mut bytes = vec![0u8; 64];
+        bytes[0..4].copy_from_slice(&DTB_MAGIC.to_be_bytes());
         assert_eq!(
             patch_dtb_mem(&mut bytes, 64),
             Err(BootError::DtbMissingMemTier)
@@ -220,11 +353,19 @@ mod tests {
     }
 
     #[test]
-    fn rejects_more_than_three_digits() {
-        let mut bytes = dtb_with_bootargs(b"mem=064M");
+    fn rejects_out_of_range_tiers() {
+        let mut bytes = dtb_with_memory(16);
         assert_eq!(
-            patch_dtb_mem(&mut bytes, 1000),
-            Err(BootError::RamOutOfRange(1000))
+            patch_dtb_mem(&mut bytes, 0),
+            Err(BootError::RamOutOfRange(0))
+        );
+        assert_eq!(
+            patch_dtb_mem(&mut bytes, 130),
+            Err(BootError::RamOutOfRange(130))
+        );
+        assert_eq!(
+            patch_dtb_mem(&mut bytes, 1024),
+            Err(BootError::RamOutOfRange(1024))
         );
     }
 }

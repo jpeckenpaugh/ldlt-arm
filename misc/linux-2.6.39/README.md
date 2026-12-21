@@ -146,7 +146,9 @@ machine map.
 ```
 
 `--atags` skips the DTB blob and magic check, synthesizes
-`ATAG_CORE`, `ATAG_MEM` (start 0, 128 MiB), `ATAG_CMDLINE`,
+`ATAG_CORE`, `ATAG_MEM` (start 0, 128 MiB by default; tiers above 256 MiB add
+a second `ATAG_MEM` at `0x20000000` and use `vmalloc=128M` instead of `mem=`),
+`ATAG_CMDLINE`,
 `ATAG_INITRD2`, `ATAG_NONE` at `0x100`, and sets `r2 = 0x100`.
 
 Two 2.6-specific ATAG details caused most of the bring-up time and are

@@ -5,9 +5,10 @@ A **wasm32 `no_std` VExpress machine** used by the **Brix on Linux** experiment
 replacement) and its generic BusyBox-only Linux builds. It boots Linux to the
 Lodolite guest console (System Manager or BusyBox shell) in the browser.
 
-The crate is the wasm32 sibling of `rbrix --boot`. It owns a static arena with
-a coalescing free-list allocator, the terminal grid, the framebuffer, the
-read-only 9P shares, and a C ABI (`linux_*`, `term_*`, `scratch_*`). The CPU,
+The crate is the wasm32 sibling of `rbrix --boot`. It owns a growable linear
+memory heap (a coalescing free-list allocator that grows with `memory.grow` for
+the selected RAM tier), the terminal grid, the framebuffer, the read-only 9P
+shares, and a C ABI (`linux_*`, `term_*`, `scratch_*`). The CPU,
 machine, kernel profiles, ATAGS/DTB setup, and the Linux trap loop come from
 [`ldlt-arm-linux`](https://crates.io/crates/ldlt-arm-linux); the character
 terminal comes from [`lterm`](https://crates.io/crates/lterm).
@@ -69,7 +70,7 @@ linux_asset_ptr()/linux_asset_cap()    staging buffer for one boot blob
 linux_load(kind, len)                  kind 0=dtb 1=image 2=initramfs
 linux_load_atags(kind, len)            image/initramfs only (no DTB)
 linux_set_initramfs_base(addr)
-linux_set_ram_mb(mb)
+linux_set_ram_mb(mb)                   guest RAM 32..=512 MiB (multiple of 4)
 linux_set_time_scale(ns)
 linux_boot() / linux_boot_atags()
 linux_run(max_steps) -> 0 budget, 3 fault

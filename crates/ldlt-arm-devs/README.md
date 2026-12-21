@@ -35,7 +35,8 @@ unknown offsets read as zero and writes are ignored rather than panicking.
 
 ## Surface
 
-- RAM with load helpers.
+- RAM with load helpers, including a compact guest layout that places RAM above
+  256 MiB in a high bank at `0x20000000` to leave the MMIO/GIC window free.
 - PL011 UART with RX/TX queues and IRQ wiring.
 - SP804 timer; time is supplied by the caller through `Machine::poll`.
 - GIC-400 interrupt controller.
@@ -58,8 +59,9 @@ cargo clippy --all-targets -- -D warnings
 cargo build --target wasm32-unknown-unknown
 ```
 
-28 unit tests cover RAM, UART, timer, GIC, sysregs, sysctl, virtio-9p, the
-Brix-on-Linux virtual GPU display window, and the machine dispatch path.
+Unit tests cover RAM (including the split guest layout), UART, timer, GIC,
+sysregs, sysctl, virtio-9p, the Brix-on-Linux virtual GPU display window, and
+the machine dispatch path.
 
 ## Lineage
 

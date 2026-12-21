@@ -10,8 +10,9 @@
 6.19 is the newest kernel that still carries the Versatile Express A9 board
 (`ARCH_VEXPRESS` in `arch/arm/mach-versatile/Kconfig`, `vexpress_defconfig`,
 upstream DTS under `arch/arm/boot/dts/arm/`). It boots on `ldlt-arm-core` +
-`ldlt-arm-devs` with a 128 MiB guest and the same BusyBox 1.38.0 / 9P rootfs as
-the 3.19, 4.19 and 5.15 images.
+`ldlt-arm-devs` with a 128 MiB default guest (selectable 64–512 MiB in the
+browser) and the same BusyBox 1.38.0 / 9P rootfs as the 3.19, 4.19 and 5.15
+images.
 
 This scaffold was copied from `misc/linux-5.15`, but the toolchain had to
 change: 6.19's `scripts/Kconfig.include` enforces **GCC 8.1.0 or newer**, so
@@ -85,8 +86,9 @@ unknown (ignored) command-line word; it is kept for parity with 5.15.
 
 ## Device tree
 
-`vexpress-brix-6.19.dts.in` is deliberately minimal: CPU, GIC, 128 MiB RAM,
-PL011, SP804 and virtio-9p. The UART and timer use fixed clocks (24 MHz and
+`vexpress-brix-6.19.dts.in` is deliberately minimal: CPU, GIC, 128 MiB default
+RAM (`memory@0` has a second bank for up to 512 MiB), PL011, SP804 and
+virtio-9p. The UART and timer use fixed clocks (24 MHz and
 1 MHz), so the console and clocksource do not depend on the SP810/VExpress
 config-bridge. There is no `arm,vexpress,config-bus`, `sysreg`, `dcc` or
 poweroff node; the kernel boots without them. `bootargs` includes `nokaslr`.

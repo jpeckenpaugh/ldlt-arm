@@ -10,10 +10,10 @@ by the native `rbrix` runner and the wasm32 browser machine:
 
 - kernel boot profiles for Linux 2.6.39.4, 3.19.8, 4.19.325, 5.15.227, and
   6.19.14;
-- the pre-device-tree ATAGS builder and `console=ttyAMA0 mem=NNNM rdinit=/init`
-  command line;
-- device-tree magic validation and the fixed-width `mem=NNNM` boot-argument
-  patcher;
+- the pre-device-tree ATAGS builder, including split memory banks for tiers
+  above 256 MiB;
+- device-tree magic validation plus `/memory` bank and `/chosen` initrd
+  patchers;
 - a deterministic [`Runner`] that owns an A32 CPU and a Versatile Express
   machine and implements the Linux trap policy.
 
@@ -43,7 +43,8 @@ runner.run(1_000_000);
 ```
 
 `Runner` exposes `pc`, `steps`, `fault`, trap counts, UART input/output, and the
-validated `set_ram_mb`, `set_initramfs_base`, and `set_time_scale` knobs. It also
+validated `set_ram_mb` (32–512 MiB, with the high bank above the device window),
+`set_initramfs_base`, and `set_time_scale` knobs. It also
 owns the `ldlt-arm-devs` Brix-on-Linux virtual GPU display/input window and
 exposes reset/borrow accessors for the wasm host ABI. It does not define a panic
 handler or a global allocator; hosts provide those.

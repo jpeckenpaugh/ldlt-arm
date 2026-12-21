@@ -94,7 +94,7 @@ impl BootProfile {
     }
 }
 
-/// Linux 2.6.39.4: ATAGS, 16 MiB initramfs base, 32..128 MiB.
+/// Linux 2.6.39.4: ATAGS, 16 MiB initramfs base, 32..512 MiB.
 pub const LINUX_2_6_39_4: BootProfile = BootProfile {
     kernel: Kernel::Linux2_6_39_4,
     protocol: BootProtocol::Atags,
@@ -102,11 +102,11 @@ pub const LINUX_2_6_39_4: BootProfile = BootProfile {
     dtb_name: None,
     initramfs_name: "initramfs-2.6.39.4.cpio.gz",
     initramfs_base: 0x0100_0000,
-    ram_tiers: &[32, 64, 128],
+    ram_tiers: &[32, 64, 128, 256, 512],
     default_ram_mb: 128,
 };
 
-/// Linux 3.19.8: DTB, 8 MiB initramfs base, 64..128 MiB (64 default).
+/// Linux 3.19.8: DTB, 8 MiB initramfs base, 64..512 MiB (64 default).
 pub const LINUX_3_19_8: BootProfile = BootProfile {
     kernel: Kernel::Linux3_19_8,
     protocol: BootProtocol::Dtb,
@@ -114,11 +114,11 @@ pub const LINUX_3_19_8: BootProfile = BootProfile {
     dtb_name: Some("vexpress-brix-3.19.dtb"),
     initramfs_name: "initramfs-3.19.8.cpio.gz",
     initramfs_base: 0x0080_0000,
-    ram_tiers: &[64, 128],
+    ram_tiers: &[64, 128, 256, 512],
     default_ram_mb: 64,
 };
 
-/// Linux 4.19.325: DTB, 16 MiB initramfs base, 64..128 MiB (64 default).
+/// Linux 4.19.325: DTB, 16 MiB initramfs base, 64..512 MiB (64 default).
 pub const LINUX_4_19_325: BootProfile = BootProfile {
     kernel: Kernel::Linux4_19_325,
     protocol: BootProtocol::Dtb,
@@ -126,11 +126,11 @@ pub const LINUX_4_19_325: BootProfile = BootProfile {
     dtb_name: Some("vexpress-brix-4.19.dtb"),
     initramfs_name: "initramfs-4.19.325.cpio.gz",
     initramfs_base: 0x0100_0000,
-    ram_tiers: &[64, 128],
+    ram_tiers: &[64, 128, 256, 512],
     default_ram_mb: 64,
 };
 
-/// Linux 5.15.227: DTB, 16 MiB initramfs base, 64..128 MiB (128 default).
+/// Linux 5.15.227: DTB, 16 MiB initramfs base, 64..512 MiB (128 default).
 pub const LINUX_5_15_227: BootProfile = BootProfile {
     kernel: Kernel::Linux5_15_227,
     protocol: BootProtocol::Dtb,
@@ -138,11 +138,11 @@ pub const LINUX_5_15_227: BootProfile = BootProfile {
     dtb_name: Some("vexpress-brix-5.15.dtb"),
     initramfs_name: "initramfs-5.15.227.cpio.gz",
     initramfs_base: 0x0100_0000,
-    ram_tiers: &[64, 128],
+    ram_tiers: &[64, 128, 256, 512],
     default_ram_mb: 128,
 };
 
-/// Linux 6.19.14: DTB, 16 MiB initramfs base, 64..128 MiB (128 default).
+/// Linux 6.19.14: DTB, 16 MiB initramfs base, 64..512 MiB (128 default).
 pub const LINUX_6_19_14: BootProfile = BootProfile {
     kernel: Kernel::Linux6_19_14,
     protocol: BootProtocol::Dtb,
@@ -150,7 +150,7 @@ pub const LINUX_6_19_14: BootProfile = BootProfile {
     dtb_name: Some("vexpress-brix-6.19.dtb"),
     initramfs_name: "initramfs-6.19.14.cpio.gz",
     initramfs_base: 0x0100_0000,
-    ram_tiers: &[64, 128],
+    ram_tiers: &[64, 128, 256, 512],
     default_ram_mb: 128,
 };
 
@@ -181,15 +181,17 @@ mod tests {
     }
 
     #[test]
-    fn two_six_uses_atags_and_all_three_tiers() {
+    fn two_six_uses_atags_and_all_tiers() {
         let p = LINUX_2_6_39_4;
         assert_eq!(p.kernel, Kernel::Linux2_6_39_4);
         assert_eq!(p.protocol, BootProtocol::Atags);
         assert_eq!(p.dtb_name, None);
         assert_eq!(p.initramfs_base, 0x0100_0000);
-        assert_eq!(p.ram_tiers, &[32, 64, 128]);
+        assert_eq!(p.ram_tiers, &[32, 64, 128, 256, 512]);
         assert_eq!(p.default_ram_mb, 128);
         assert!(p.supports_ram(32));
+        assert!(p.supports_ram(512));
+        assert!(!p.supports_ram(1024));
         assert!(!p.supports_ram(96));
     }
 

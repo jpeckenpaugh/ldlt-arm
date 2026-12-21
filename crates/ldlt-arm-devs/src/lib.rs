@@ -43,7 +43,7 @@ extern crate std;
 pub use brix_gpu::BrixGpu;
 pub use gic::Gic;
 pub use machine::Machine;
-pub use ram::Ram;
+pub use ram::{Ram, RAM_HIGH_BASE, RAM_LOW_MAX};
 pub use sysctl::SysCtrl;
 pub use sysreg::SysRegs;
 pub use timer::Timer;

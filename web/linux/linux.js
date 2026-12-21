@@ -16,7 +16,7 @@ import {
   captureSnapshot,
   clearSnapshots,
 } from "./snapshot.js";
-import { UserNet } from "./net.js?v=20261220c";
+import { UserNet } from "./net.js?v=20261221a";
 
 const KERNELS = {
   "2.6": {
@@ -114,7 +114,7 @@ const ASSETS =
 // Cache-buster for every Linux asset. Bump with the index.html script tag when
 // a kernel/initramfs/DTB/share changes; GitHub Pages serves the old copy for
 // hours.
-const ASSET_VERSION = "20261220c";
+const ASSET_VERSION = "20261221a";
 
 // Terminal viewport choices. The wasm terminal is compiled for 132x50 max.
 const SIZES = {
@@ -126,15 +126,16 @@ const SIZES = {
 };
 const DEFAULT_SIZE = "80x24";
 
-// Guest RAM tiers. The machine always backs 128 MiB; these cap what the guest
-// kernel is told to use. 3.19/4.19 start at 64 MiB to preserve their original
-// behavior; 2.6 and 5.15/6.19 start at 128 MiB.
+// Guest RAM tiers. The wasm machine grows its backing linear memory to the
+// selected tier (64 MiB..512 MiB); 2.6 keeps its original 32 MiB option too.
+// Above 256 MiB the extra RAM lives in a high bank above the fixed device
+// window, which the wasm module patches into the DTB/ATAGS.
 const RAM_TIERS = {
-  "2.6": [32, 64, 128],
-  "3.19": [64, 128],
-  "4.19": [64, 128],
-  "5.15": [64, 128],
-  "6.19": [64, 128],
+  "2.6": [32, 64, 128, 256, 512],
+  "3.19": [64, 128, 256, 512],
+  "4.19": [64, 128, 256, 512],
+  "5.15": [64, 128, 256, 512],
+  "6.19": [64, 128, 256, 512],
 };
 const DEFAULT_RAM = { "2.6": 128, "3.19": 64, "4.19": 64, "5.15": 128, "6.19": 128 };
 
@@ -149,21 +150,18 @@ const DEFAULT_SPEED = "balanced";
 
 // While the guest is still booting, ignore the Speed selector and burn a much
 // larger frame budget. Once the guest console appears the selected Speed takes
-// over again; guest time and the Clock setting are untouched.
+// over again; guest time is untouched.
 const BOOT_TURBO = { label: "Turbo boot", frameMs: 30, sliceMs: 16, maxSlices: 1200 };
 const BOOT_BLIT_MS = 250;
 const BOOT_STATUS_MS = 500;
 const BOOT_PROMPT_POLL_MS = 250;
 
-// Guest time per retired instruction. 1000 ns is the historical 1 MHz
-// instruction rate; this is an emulated time scale, not a CPU hardware clock.
-const CLOCKS = {
-  "1": { ns: 1000, label: "1 MHz" },
-  "2": { ns: 500, label: "2 MHz" },
-  "5": { ns: 200, label: "5 MHz" },
-  "10": { ns: 100, label: "10 MHz" },
-};
-const DEFAULT_CLOCK = "1";
+// Fixed guest time scale for the browser console: 1 µs per retired instruction.
+// The wasm ABI still exposes linux_set_time_scale for headless checks/advanced
+// callers, but there is no user-facing Clock control.
+const TIME_SCALE_NS = 1000;
+// Kept in snapshot metadata for compatibility with the existing snapshot key.
+const SNAPSHOT_CLOCK_KEY = "1";
 
 // Browser settings use `brix-linux-*`. Writes go only to the new key.
 const STORAGE_PREFIX = "brix-linux-";
@@ -226,14 +224,6 @@ let speedKey = SPEEDS[requestedSpeed]
 // preference only.
 let bootTurbo = stored("boot-turbo", "1") !== "0";
 
-const requestedClock = query.get("clock");
-const savedClock = storedMigrated("clock", DEFAULT_CLOCK);
-let clockKey = CLOCKS[requestedClock]
-  ? requestedClock
-  : CLOCKS[savedClock]
-    ? savedClock
-    : DEFAULT_CLOCK;
-
 const STATUS_BUDGET = 0;
 const STATUS_FAULT = 3;
 
@@ -253,7 +243,6 @@ const stage = document.getElementById("stage");
 const sizeSelect = document.getElementById("size");
 const ramSelect = document.getElementById("ram");
 const speedSelect = document.getElementById("speed");
-const clockSelect = document.getElementById("clock");
 const fitToggle = document.getElementById("fit");
 const terminalInput = document.getElementById("terminal-input");
 const keyBar = document.getElementById("keybar");
@@ -349,16 +338,6 @@ if (speedSelect) {
   });
 }
 
-if (clockSelect) {
-  clockSelect.value = clockKey;
-  clockSelect.addEventListener("change", () => {
-    clockKey = CLOCKS[clockSelect.value] ? clockSelect.value : DEFAULT_CLOCK;
-    storePref("clock", clockKey);
-    updateQuery();
-    location.reload();
-  });
-}
-
 if (bootTurboToggle) {
   bootTurboToggle.checked = bootTurbo;
   bootTurboToggle.addEventListener("change", () => {
@@ -380,6 +359,15 @@ if (fitToggle) {
 }
 
 window.addEventListener("resize", () => applyFit());
+
+// The former Clock control is gone; drop any stale query parameter or stored
+// preference so reloads do not carry it forward.
+if (query.has("clock")) updateQuery();
+try {
+  localStorage.removeItem(`${STORAGE_PREFIX}clock`);
+} catch {
+  // Storage may be unavailable in private mode.
+}
 
 const encoder = new TextEncoder();
 const decoder = new TextDecoder("utf-8", { fatal: false });
@@ -1053,8 +1041,7 @@ function updateQuery() {
   else url.searchParams.set("ram", String(ramMb));
   if (speedKey === DEFAULT_SPEED) url.searchParams.delete("speed");
   else url.searchParams.set("speed", speedKey);
-  if (clockKey === DEFAULT_CLOCK) url.searchParams.delete("clock");
-  else url.searchParams.set("clock", clockKey);
+  url.searchParams.delete("clock");
   history.replaceState(null, "", url);
 }
 
@@ -1204,29 +1191,6 @@ function serviceNetwork() {
   if (netActivity) lastNetAt = performance.now();
 }
 
-// The DTB carries a fixed-width `mem=NNNM` bootarg. Replace its three digits
-// in place so the guest uses the selected RAM tier without rebuilding the DTB.
-function patchDtbRam(bytes, mb) {
-  const prefix = [0x6d, 0x65, 0x6d, 0x3d]; // "mem="
-  for (let i = 0; i + 8 <= bytes.length; i += 1) {
-    let match = true;
-    for (let j = 0; j < 4; j += 1) {
-      if (bytes[i + j] !== prefix[j]) { match = false; break; }
-    }
-    if (!match) continue;
-    if (bytes[i + 4] < 0x30 || bytes[i + 4] > 0x39) continue;
-    if (bytes[i + 5] < 0x30 || bytes[i + 5] > 0x39) continue;
-    if (bytes[i + 6] < 0x30 || bytes[i + 6] > 0x39) continue;
-    if (bytes[i + 7] !== 0x4d) continue; // 'M'
-    const digits = String(mb).padStart(3, "0");
-    bytes[i + 4] = digits.charCodeAt(0);
-    bytes[i + 5] = digits.charCodeAt(1);
-    bytes[i + 6] = digits.charCodeAt(2);
-    return bytes;
-  }
-  throw new Error("DTB bootargs have no mem=NNNM tier");
-}
-
 async function boot() {
   setStatus("loading machine…");
   const wasmBytes = await fetchBytes(`./linux-machine.wasm?v=${ASSET_VERSION}`, "wasm");
@@ -1234,69 +1198,26 @@ async function boot() {
   wasm = instance.exports;
   mem = wasm.memory;
   if (!mem) throw new Error("wasm module did not export memory");
-  initBrix();
 
   booted = false;
   asleep = false;
   updateSleepUI();
 
-  if (typeof wasm.linux_set_time_scale !== "function") {
-    throw new Error("wasm module has no linux_set_time_scale export");
-  }
-  const clockRc = wasm.linux_set_time_scale(CLOCKS[clockKey].ns);
-  if (clockRc !== 0) throw new Error(`linux_set_time_scale returned ${clockRc}`);
-
-  if (OPENCODE) {
-    if (
-      typeof wasm.linux_net_install !== "function" ||
-      typeof wasm.linux_net_take_tx !== "function" ||
-      typeof wasm.linux_net_push_rx !== "function"
-    ) {
-      throw new Error("wasm module has no browser network bridge");
-    }
-    const netRc = wasm.linux_net_install();
-    if (netRc !== 0) throw new Error(`linux_net_install returned ${netRc}`);
-    net = new UserNet({
-      baseUrl: location.origin,
-      onActivity: () => {
-        lastNetAt = performance.now();
-        if (running) wake();
-      },
-    });
-  }
-
-  if (KERNEL.mode === "atags") {
-    if (typeof wasm.linux_set_ram_mb !== "function") {
-      throw new Error("wasm module has no linux_set_ram_mb export");
-    }
-    const ramRc = wasm.linux_set_ram_mb(ramMb);
-    if (ramRc !== 0) throw new Error(`linux_set_ram_mb(${ramMb}) returned ${ramRc}`);
-  }
-
-  // The 3.19 initramfs sits at 8 MiB; 4.19 and 5.15 need 16 MiB for a larger Image.
-  // Tell the module before any blob is loaded.
-  if (typeof wasm.linux_set_initramfs_base === "function") {
-    const rc = wasm.linux_set_initramfs_base(KERNEL.initramfsBase);
-    if (rc !== 0) {
-      throw new Error(`linux_set_initramfs_base(0x${KERNEL.initramfsBase.toString(16)}) returned ${rc}`);
-    }
-  } else if (KERNEL.initramfsBase !== KERNELS[DEFAULT_KERNEL].initramfsBase) {
-    throw new Error("wasm module has no linux_set_initramfs_base export");
-  }
-
   const snapshots = snapshotIsSupported();
   if (snapshotButton) snapshotButton.disabled = !snapshots;
   if (clearSnapshotButton) clearSnapshotButton.disabled = !snapshots;
-  if (!snapshots) console.info("snapshots are not supported in this browser");
+  if (!snapshots) console.info("snapshots are unavailable or disabled for this mode/RAM tier");
 
   // A restored snapshot already owns the guest terminal, CPU, and RAM. Try it
-  // before touching the kernel/DTB/initramfs/share staging buffers, and never
-  // call linux_load/linux_boot/term_resize on this path.
+  // before creating the Runner or touching blob staging buffers. The wasm
+  // allocator grows linear memory on demand now, so snapshot.js grows memory to
+  // the recorded size before copying the saved image in.
   if (snapshots) {
     try {
       setStatus("checking saved snapshot…");
       if (await tryRestoreSnapshot(wasm, snapshotMeta())) {
         mem = wasm.memory;
+        initBrix();
         running = true;
         booted = true;
         asleep = false;
@@ -1322,6 +1243,52 @@ async function boot() {
     }
   }
 
+  // Configure machine/guest RAM before any other export lazily constructs the
+  // wasm Runner, so the allocator grows linear memory for the selected tier.
+  if (typeof wasm.linux_set_ram_mb !== "function") {
+    throw new Error("wasm module has no linux_set_ram_mb export");
+  }
+  const ramRc = wasm.linux_set_ram_mb(ramMb);
+  if (ramRc !== 0) throw new Error(`linux_set_ram_mb(${ramMb}) returned ${ramRc}`);
+
+  if (typeof wasm.linux_set_time_scale !== "function") {
+    throw new Error("wasm module has no linux_set_time_scale export");
+  }
+  const timeRc = wasm.linux_set_time_scale(TIME_SCALE_NS);
+  if (timeRc !== 0) throw new Error(`linux_set_time_scale returned ${timeRc}`);
+
+  initBrix();
+
+  if (OPENCODE) {
+    if (
+      typeof wasm.linux_net_install !== "function" ||
+      typeof wasm.linux_net_take_tx !== "function" ||
+      typeof wasm.linux_net_push_rx !== "function"
+    ) {
+      throw new Error("wasm module has no browser network bridge");
+    }
+    const netRc = wasm.linux_net_install();
+    if (netRc !== 0) throw new Error(`linux_net_install returned ${netRc}`);
+    net = new UserNet({
+      baseUrl: location.origin,
+      onActivity: () => {
+        lastNetAt = performance.now();
+        if (running) wake();
+      },
+    });
+  }
+
+  // The 3.19 initramfs sits at 8 MiB; 4.19 and 5.15 need 16 MiB for a larger Image.
+  // Tell the module before any blob is loaded.
+  if (typeof wasm.linux_set_initramfs_base === "function") {
+    const rc = wasm.linux_set_initramfs_base(KERNEL.initramfsBase);
+    if (rc !== 0) {
+      throw new Error(`linux_set_initramfs_base(0x${KERNEL.initramfsBase.toString(16)}) returned ${rc}`);
+    }
+  } else if (KERNEL.initramfsBase !== KERNELS[DEFAULT_KERNEL].initramfsBase) {
+    throw new Error("wasm module has no linux_set_initramfs_base export");
+  }
+
   const assetPtr = wasm.linux_asset_ptr();
   const assetCap = wasm.linux_asset_cap();
 
@@ -1336,9 +1303,6 @@ async function boot() {
     if (asset.gunzip) {
       setStatus(`unpacking ${asset.label}…`);
       bytes = await gunzip(bytes);
-    }
-    if (asset.kind === 0) {
-      bytes = patchDtbRam(bytes, ramMb);
     }
     if (bytes.length > assetCap) {
       throw new Error(`${asset.label} is ${bytes.length} bytes (cap ${assetCap})`);
@@ -1407,14 +1371,14 @@ function snapshotMeta() {
     variant: VARIANT_KEY,
     kernel: KERNEL_KEY,
     ram: ramMb,
-    clock: clockKey,
+    clock: SNAPSHOT_CLOCK_KEY,
     size: sizeKey,
     assetVersion: ASSET_VERSION,
   };
 }
 
 function snapshotIsSupported() {
-  if (OPENCODE) return false;
+  if (OPENCODE || ramMb > 128) return false;
   try {
     return snapshotSupported();
   } catch (error) {

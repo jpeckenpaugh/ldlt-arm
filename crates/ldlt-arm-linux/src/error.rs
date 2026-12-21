@@ -15,10 +15,10 @@ pub enum BootError {
     DtbTooShort,
     /// The DTB magic was not `0xd00d_feed`.
     DtbBadMagic { found: u32 },
-    /// The DTB bootargs had no fixed-width `mem=NNNM` token.
+    /// The DTB had no compatible `/memory` reg property to patch.
     DtbMissingMemTier,
-    /// The requested guest RAM size is outside the supported 32..=128 MiB range
-    /// or is not a multiple of 4 MiB.
+    /// The requested guest RAM size is outside the supported 32..=512 MiB
+    /// range or is not a multiple of 4 MiB.
     RamOutOfRange(u32),
     /// The requested RAM tier does not fit in the machine's backing RAM.
     RamExceedsMachine { requested_mb: u32, machine_mb: u32 },
@@ -42,12 +42,12 @@ impl fmt::Display for BootError {
                 crate::dtb::DTB_MAGIC
             ),
             BootError::DtbMissingMemTier => {
-                write!(f, "device tree bootargs have no mem=NNNM tier")
+                write!(f, "device tree has no patchable /memory reg property")
             }
             BootError::RamOutOfRange(mb) => {
                 write!(
                     f,
-                    "RAM tier {mb} MiB is not a supported 4 MiB multiple in 32..=128"
+                    "RAM tier {mb} MiB is not a supported 4 MiB multiple in 32..=512"
                 )
             }
             BootError::RamExceedsMachine {

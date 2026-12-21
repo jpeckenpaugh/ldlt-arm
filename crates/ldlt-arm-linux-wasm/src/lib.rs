@@ -11,7 +11,7 @@
 //! linux_load_atags(kind, len)           image/initramfs only (no DTB)
 //! linux_set_initramfs_base(addr)        initramfs load address
 //!                                       (default 8 MiB; 4.19/2.6 use 16 MiB)
-//! linux_set_ram_mb(mb)                  2.6 ATAGS memory size (32..128 MiB)
+//! linux_set_ram_mb(mb)                  machine/guest RAM size (32..=512 MiB)
 //! linux_set_time_scale(ns)              guest time per retired instruction
 //!                                       (100..1000 ns; default 1000)
 //! linux_boot()                          apply the ARM Linux boot protocol
@@ -42,11 +42,15 @@
 extern crate alloc;
 
 use core::alloc::{GlobalAlloc, Layout};
+use core::arch::wasm32::{memory_grow, memory_size};
 use core::ptr::{addr_of, addr_of_mut};
 use core::sync::atomic::{AtomicBool, AtomicUsize, Ordering};
 
 use ldlt_arm_linux::ldlt_arm9p::HostFs;
-use ldlt_arm_linux::{BlobKind, BootError, RunStatus, Runner, PROFILES};
+use ldlt_arm_linux::{
+    patch_dtb_initrd, patch_dtb_mem, BlobKind, BootError, RunStatus, Runner, MAX_RAM_MB,
+    MIN_RAM_MB, PROFILES,
+};
 use lterm::Terminal;
 
 mod archive_fs;
@@ -57,11 +61,10 @@ use demo_fs::DemoFs;
 
 const ABI_VERSION: u32 = 1;
 
-/// Guest RAM: matches the 128 MiB machine used by all profiles.
-const RAM_SIZE: usize = 128 * 1024 * 1024;
-/// Backing arena for the machine's RAM vector, device queues, and the read-only
-/// demo 9P share.
-const ARENA_SIZE: usize = 192 * 1024 * 1024;
+/// Default machine/guest RAM if `linux_set_ram_mb` is never called.
+const DEFAULT_RAM_MB: u32 = 128;
+const MIB: usize = 1024 * 1024;
+const WASM_PAGE_SIZE: usize = 64 * 1024;
 /// One boot blob at a time (the 3.19 Image is ~6.3 MiB, 4.19 needs headroom).
 const ASSET_CAP: usize = 24 * 1024 * 1024;
 /// Shared staging for keyboard input and screen text.
@@ -96,28 +99,30 @@ const STATUS_FAULT: i32 = 3;
 
 type Term = Terminal<COLS, ROWS, SCROLLBACK>;
 
-#[repr(align(16))]
-struct AllocArena(#[allow(dead_code)] [u8; ARENA_SIZE]);
-static mut ALLOC_ARENA: AllocArena = AllocArena([0; ARENA_SIZE]);
-
 const BLOCK_HEADER: usize = 16;
 const MIN_BLOCK_SIZE: usize = 32;
 const NO_BLOCK: usize = usize::MAX;
 
-/// First-fit free-list allocator for the wasm linear-memory arena.
+/// First-fit free-list allocator over wasm linear-memory pages appended with
+/// `memory.grow`.
 ///
-/// The earlier bump-only allocator only reclaimed the top allocation. The
-/// Linux guest issues many small 9P allocations while Brix polls and repaints,
-/// which leaked tens of MB and eventually exhausted the arena (crashing the
-/// browser tab). Keeping a coalescing free list keeps memory bounded.
+/// The module starts with only its static data and stack; RAM for the selected
+/// machine size (64 MiB..1 GiB) is grown on demand when the runner is created.
+/// The earlier bump-only arena reclaimed only the top allocation and the Linux
+/// guest's small 9P allocations leaked tens of MB during long Brix sessions, so
+/// this keeps a coalescing free list inside the dynamically grown region.
 static FREE_HEAD: AtomicUsize = AtomicUsize::new(NO_BLOCK);
 static FREE_INIT: AtomicBool = AtomicBool::new(false);
+/// Absolute wasm linear-memory address where the growable heap starts.
+static ALLOC_BASE: AtomicUsize = AtomicUsize::new(0);
+/// Bytes of wasm memory appended to the heap so far (always a page multiple).
+static ARENA_END: AtomicUsize = AtomicUsize::new(0);
 
 struct FreeListAllocator;
 
 #[inline]
 fn arena_base() -> *mut u8 {
-    addr_of_mut!(ALLOC_ARENA) as *mut u8
+    ALLOC_BASE.load(Ordering::Relaxed) as *mut u8
 }
 
 unsafe fn block_write(offset: usize, size: usize, next: usize) {
@@ -141,12 +146,55 @@ unsafe fn block_set_next(offset: usize, next: usize) {
 
 fn ensure_free_list() {
     if !FREE_INIT.swap(true, Ordering::Relaxed) {
-        // SAFETY: one-time initialization before any allocation is returned.
-        unsafe {
-            block_write(0, ARENA_SIZE, NO_BLOCK);
-        }
-        FREE_HEAD.store(0, Ordering::Relaxed);
+        let base = memory_size(0) * WASM_PAGE_SIZE;
+        ALLOC_BASE.store(base, Ordering::Relaxed);
+        ARENA_END.store(0, Ordering::Relaxed);
+        FREE_HEAD.store(NO_BLOCK, Ordering::Relaxed);
     }
+}
+
+/// Insert a free block at `offset` (sorted), coalescing with its neighbors.
+unsafe fn insert_free_block(offset: usize, mut size: usize) {
+    let mut prev = NO_BLOCK;
+    let mut current = FREE_HEAD.load(Ordering::Relaxed);
+    while current != NO_BLOCK && current < offset {
+        prev = current;
+        current = block_next(current);
+    }
+    if current != NO_BLOCK && offset + size == current {
+        size += block_size(current);
+        current = block_next(current);
+    }
+    if prev != NO_BLOCK && prev + block_size(prev) == offset {
+        let merged = block_size(prev) + size;
+        block_write(prev, merged, current);
+    } else {
+        block_write(offset, size, current);
+        if prev == NO_BLOCK {
+            FREE_HEAD.store(offset, Ordering::Relaxed);
+        } else {
+            block_set_next(prev, offset);
+        }
+    }
+}
+
+/// Grow the wasm linear memory and add the new pages to the free list.
+fn grow_arena(need_bytes: usize) -> bool {
+    if need_bytes == 0 {
+        return false;
+    }
+    let pages = (need_bytes + WASM_PAGE_SIZE - 1) / WASM_PAGE_SIZE;
+    let previous = memory_grow(0, pages);
+    if previous == usize::MAX {
+        return false;
+    }
+    let old_end = ARENA_END.load(Ordering::Relaxed);
+    let added = pages * WASM_PAGE_SIZE;
+    ARENA_END.store(old_end + added, Ordering::Relaxed);
+    unsafe {
+        insert_free_block(old_end, added);
+    }
+    true
 }
 
 unsafe impl GlobalAlloc for FreeListAllocator {
@@ -165,36 +213,40 @@ unsafe impl GlobalAlloc for FreeListAllocator {
         };
         let total = total.max(MIN_BLOCK_SIZE);
 
-        let mut prev = NO_BLOCK;
-        let mut current = FREE_HEAD.load(Ordering::Relaxed);
-        while current != NO_BLOCK {
-            let size = block_size(current);
-            if size >= total {
-                let next = block_next(current);
-                let remainder = size - total;
-                if remainder >= MIN_BLOCK_SIZE {
-                    let new_offset = current + total;
-                    block_write(new_offset, remainder, next);
-                    if prev == NO_BLOCK {
-                        FREE_HEAD.store(new_offset, Ordering::Relaxed);
+        loop {
+            let mut prev = NO_BLOCK;
+            let mut current = FREE_HEAD.load(Ordering::Relaxed);
+            while current != NO_BLOCK {
+                let size = block_size(current);
+                if size >= total {
+                    let next = block_next(current);
+                    let remainder = size - total;
+                    if remainder >= MIN_BLOCK_SIZE {
+                        let new_offset = current + total;
+                        block_write(new_offset, remainder, next);
+                        if prev == NO_BLOCK {
+                            FREE_HEAD.store(new_offset, Ordering::Relaxed);
+                        } else {
+                            block_set_next(prev, new_offset);
+                        }
+                        block_write(current, total, NO_BLOCK);
                     } else {
-                        block_set_next(prev, new_offset);
+                        if prev == NO_BLOCK {
+                            FREE_HEAD.store(next, Ordering::Relaxed);
+                        } else {
+                            block_set_next(prev, next);
+                        }
+                        block_write(current, size, NO_BLOCK);
                     }
-                    block_write(current, total, NO_BLOCK);
-                } else {
-                    if prev == NO_BLOCK {
-                        FREE_HEAD.store(next, Ordering::Relaxed);
-                    } else {
-                        block_set_next(prev, next);
-                    }
-                    block_write(current, size, NO_BLOCK);
+                    return arena_base().add(current + BLOCK_HEADER);
                 }
-                return arena_base().add(current + BLOCK_HEADER);
+                prev = current;
+                current = block_next(current);
             }
-            prev = current;
-            current = block_next(current);
+            if !grow_arena(total) {
+                return core::ptr::null_mut();
+            }
         }
-        core::ptr::null_mut()
     }
 
     unsafe fn dealloc(&self, ptr: *mut u8, _layout: Layout) {
@@ -202,46 +254,30 @@ unsafe impl GlobalAlloc for FreeListAllocator {
             return;
         }
         let base = arena_base() as usize;
+        let arena_end = ARENA_END.load(Ordering::Relaxed);
         let address = ptr as usize;
-        if address < base + BLOCK_HEADER || address >= base + ARENA_SIZE {
+        if address < base + BLOCK_HEADER || address >= base + arena_end {
             return;
         }
         let offset = address - base - BLOCK_HEADER;
-        if offset & 15 != 0 || offset + BLOCK_HEADER > ARENA_SIZE {
+        if offset & 15 != 0 || offset + BLOCK_HEADER > arena_end {
             return;
         }
-        let mut size = block_size(offset);
-        if size < MIN_BLOCK_SIZE || offset + size > ARENA_SIZE {
+        let size = block_size(offset);
+        if size < MIN_BLOCK_SIZE || offset + size > arena_end {
             return;
         }
 
-        // Find the predecessor/successor in address-sorted free order.
-        let mut prev = NO_BLOCK;
+        // Find where the block belongs in address-sorted free order to catch
+        // double frees before insert_free_block coalesces neighbors.
         let mut current = FREE_HEAD.load(Ordering::Relaxed);
         while current != NO_BLOCK && current < offset {
-            prev = current;
             current = block_next(current);
         }
         if current == offset {
             return; // double free: ignore rather than corrupt the list
         }
-
-        let mut next = current;
-        if current != NO_BLOCK && offset + size == current {
-            size += block_size(current);
-            next = block_next(current);
-        }
-        if prev != NO_BLOCK && prev + block_size(prev) == offset {
-            let prev_size = block_size(prev);
-            block_write(prev, prev_size + size, next);
-        } else {
-            block_write(offset, size, next);
-            if prev == NO_BLOCK {
-                FREE_HEAD.store(offset, Ordering::Relaxed);
-            } else {
-                block_set_next(prev, offset);
-            }
-        }
+        insert_free_block(offset, size);
     }
 }
 
@@ -261,6 +297,8 @@ static mut FB: [u32; FB_W * FB_H] = [0; FB_W * FB_H];
 static mut TERM: Term = Terminal::new();
 
 static mut RUNNER: Option<Runner> = None;
+/// Requested machine/guest RAM before the lazy `Runner` is constructed.
+static PENDING_RAM_MB: AtomicUsize = AtomicUsize::new(DEFAULT_RAM_MB as usize);
 
 static mut DIRTY: bool = true;
 static mut OUTPUT_SEQ: u32 = 0;
@@ -296,7 +334,15 @@ fn host_fs() -> alloc::boxed::Box<dyn HostFs> {
 }
 
 fn new_runner() -> Runner {
-    Runner::with_9p(PROFILES[DEFAULT_PROFILE], RAM_SIZE, host_fs(), b"share")
+    let mb = PENDING_RAM_MB.load(Ordering::Relaxed) as u32;
+    let mut runner = Runner::with_9p(
+        PROFILES[DEFAULT_PROFILE],
+        mb as usize * MIB,
+        host_fs(),
+        b"share",
+    );
+    let _ = runner.set_ram_mb(mb);
+    runner
 }
 
 /// The lazily constructed shared runner.
@@ -340,89 +386,6 @@ fn framebuffer() -> &'static mut [u32] {
 // Boot blobs.
 // ---------------------------------------------------------------------------
 
-fn read_be_u32(bytes: &[u8], offset: usize) -> Option<u32> {
-    let end = offset.checked_add(4)?;
-    let b = bytes.get(offset..end)?;
-    Some(u32::from_be_bytes([b[0], b[1], b[2], b[3]]))
-}
-
-/// Update `/chosen`'s `linux,initrd-start`/`linux,initrd-end` in a flattened
-/// device tree. Returns true when at least one matching property was written.
-/// Malformed trees are left untouched.
-fn patch_fdt_initrd(dtb: &mut [u8], start: u32, end: u32) -> bool {
-    fn inner(dtb: &mut [u8], start: u32, end: u32) -> Option<bool> {
-        if read_be_u32(dtb, 0)? != 0xd00d_feed {
-            return Some(false);
-        }
-        let totalsize = read_be_u32(dtb, 4)? as usize;
-        let off_struct = read_be_u32(dtb, 8)? as usize;
-        let off_strings = read_be_u32(dtb, 12)? as usize;
-        let size_strings = read_be_u32(dtb, 32)? as usize;
-        let size_struct = read_be_u32(dtb, 36)? as usize;
-        let end_struct = off_struct.checked_add(size_struct)?;
-        let end_strings = off_strings.checked_add(size_strings)?;
-        if totalsize > dtb.len() || end_struct > totalsize || end_strings > totalsize {
-            return Some(false);
-        }
-
-        let mut pos = off_struct;
-        let mut changed = false;
-        while pos.checked_add(4)? <= end_struct {
-            let token = read_be_u32(dtb, pos)?;
-            pos += 4;
-            match token {
-                1 => {
-                    // FDT_BEGIN_NODE: NUL-terminated name padded to 4 bytes.
-                    let mut nul = pos;
-                    while nul < end_struct && dtb[nul] != 0 {
-                        nul += 1;
-                    }
-                    if nul >= end_struct {
-                        return Some(changed);
-                    }
-                    pos = (nul + 4) & !3;
-                }
-                2 | 4 => {}
-                3 => {
-                    // FDT_PROP: length, name offset into strings block, value.
-                    let len = read_be_u32(dtb, pos)? as usize;
-                    let nameoff = read_be_u32(dtb, pos + 4)? as usize;
-                    pos += 8;
-                    let value_end = pos.checked_add(len)?;
-                    if value_end > end_struct {
-                        return Some(changed);
-                    }
-                    let name_start = off_strings.checked_add(nameoff)?;
-                    if name_start >= end_strings {
-                        return Some(changed);
-                    }
-                    let mut name_end = name_start;
-                    while name_end < end_strings && dtb[name_end] != 0 {
-                        name_end += 1;
-                    }
-                    if name_end >= end_strings {
-                        return Some(changed);
-                    }
-                    let is_start = &dtb[name_start..name_end] == b"linux,initrd-start";
-                    let is_end = &dtb[name_start..name_end] == b"linux,initrd-end";
-                    if (is_start || is_end) && len == 4 {
-                        let bytes = if is_start { start } else { end }.to_be_bytes();
-                        if let Some(slot) = dtb.get_mut(pos..pos + 4) {
-                            slot.copy_from_slice(&bytes);
-                            changed = true;
-                        }
-                    }
-                    pos = (value_end + 3) & !3;
-                }
-                9 => break,
-                _ => return Some(changed),
-            }
-        }
-        Some(changed)
-    }
-    inner(dtb, start, end).unwrap_or(false)
-}
-
 fn save_dtb(bytes: &[u8]) {
     let len = bytes.len();
     if len == 0 || len > DTB_SAVE_CAP {
@@ -437,21 +400,24 @@ fn save_dtb(bytes: &[u8]) {
     DTB_SAVED_LEN.store(len, Ordering::Relaxed);
 }
 
-/// Re-apply the loaded DTB with `linux,initrd-end` matching the actual
-/// initramfs length. The committed DTBs bake the original compressed
-/// initramfs size, which truncates a larger packed image (for example one with
-/// `/usr/bin/brix` installed).
+/// Re-apply the loaded DTB's RAM banks and initrd handoff to match the
+/// selected RAM tier and actual (possibly repacked) initramfs length.
 fn apply_dtb_initrd_patch() {
     let dtb_len = DTB_SAVED_LEN.load(Ordering::Relaxed);
-    let initramfs_len = INITRAMFS_LEN.load(Ordering::Relaxed);
-    if dtb_len == 0 || initramfs_len == 0 {
+    if dtb_len == 0 {
         return;
     }
+    let initramfs_len = INITRAMFS_LEN.load(Ordering::Relaxed);
     let start = runner().initramfs_base();
     let end = start.wrapping_add(initramfs_len as u32);
+    let ram_mb = runner().ram_mb();
     let patched = unsafe {
         let dtb = core::slice::from_raw_parts_mut(addr_of_mut!(DTB_SAVE) as *mut u8, dtb_len);
-        patch_fdt_initrd(dtb, start, end)
+        let mut patched = patch_dtb_mem(dtb, ram_mb).is_ok();
+        if initramfs_len != 0 {
+            patched |= patch_dtb_initrd(dtb, start, end);
+        }
+        patched
     };
     if patched {
         let dtb = unsafe { core::slice::from_raw_parts(addr_of!(DTB_SAVE) as *const u8, dtb_len) };
@@ -556,11 +522,23 @@ pub extern "C" fn linux_load_atags(kind: u32, len: u32) -> i32 {
     }
 }
 
-/// Select the guest-visible RAM size for an ATAGS boot. Device-tree kernels get
-/// the same value by patching their DTB `mem=` field in JS. Returns 0, or -1 if
-/// `mb` is outside 32..=128 or not a multiple of 4.
+/// Select machine and guest RAM size in MiB (32..=512, multiple of 4).
+///
+/// Call this before other exports that lazily construct the runner (for
+/// example `linux_set_time_scale` or the Brix GPU probes) so the backing wasm
+/// memory is grown to the requested size. DTB memory banks, initrd bounds and
+/// ATAGS are patched from this tier at load/boot time. If the runner already
+/// exists, returns -1 only when `mb` is outside 32..=512, is not a multiple of
+/// 4, or exceeds the already-allocated machine.
 #[no_mangle]
 pub extern "C" fn linux_set_ram_mb(mb: u32) -> i32 {
+    if runner_opt().is_none() {
+        if !(MIN_RAM_MB..=MAX_RAM_MB).contains(&mb) || mb % 4 != 0 {
+            return -1;
+        }
+        PENDING_RAM_MB.store(mb as usize, Ordering::Relaxed);
+        return 0;
+    }
     match runner().set_ram_mb(mb) {
         Ok(()) => 0,
         Err(_) => -1,

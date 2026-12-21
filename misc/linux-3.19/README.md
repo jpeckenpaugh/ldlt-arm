@@ -210,9 +210,12 @@ client utilities (`wget`, `nc`, `ping`, `telnet`, `ip`, `ifconfig`, …), even
 though the machine has no NIC yet. The applet set lives in
 `busybox-1.38.0.config`; edit it and rerun `make linux-3.19-build`.
 
-Guest RAM is **64 MiB**: `memory@0` in the DTB, `RAM_SIZE` in
-`crates/rbrix/src/boot.rs`, and `RAM_SIZE`/`ARENA_SIZE` in
-`crates/ldlt-arm-linux-wasm/src/lib.rs` must agree.
+Guest RAM defaults to **64 MiB** in the DTB's `memory@0` node, but the browser
+wasm host (and `linux_set_ram_mb`) patches that node to 64, 128, 256, or 512
+MiB. The `/memory` node has room for two banks: up to 256 MiB at physical zero
+and any remainder at `0x20000000`, leaving the VExpress MMIO/GIC window free.
+The DTB bootargs reserve `vmalloc=224M` so the 3.19 3G/1G kernel direct-maps
+the full high bank. The native `rbrix` machine still backs a fixed 128 MiB.
 
 ## Notes
 

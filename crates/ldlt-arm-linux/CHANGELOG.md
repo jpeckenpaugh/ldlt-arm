@@ -4,6 +4,11 @@
 
 - `Runner` now owns the `ldlt-arm-devs` Brix virtual GPU display window and
   exposes reset/borrow accessors for the wasm host ABI.
+- Support 32–512 MiB guest RAM tiers. Tiers above 256 MiB use a second bank at
+  `0x20000000` above the fixed MMIO/GIC window, with DTB `/memory` reg and
+  ATAG_MEM patching plus `vmalloc` bootargs for the existing 3G/1G kernels.
+- Replace the fixed-width DTB `mem=NNNM` patcher with a `/memory` bank patcher
+  and share the initrd patcher with the wasm host.
 
 ## 0.1.0 — 2026-12-14
 
