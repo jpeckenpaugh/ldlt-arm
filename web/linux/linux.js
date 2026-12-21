@@ -16,7 +16,7 @@ import {
   captureSnapshot,
   clearSnapshots,
 } from "./snapshot.js";
-import { UserNet } from "./net.js?v=20261221e";
+import { UserNet } from "./net.js?v=20261221f";
 
 const KERNELS = {
   "2.6": {
@@ -173,7 +173,7 @@ const ASSETS =
 // Cache-buster for every Linux asset. Bump with the index.html script tag when
 // a kernel/initramfs/DTB/share changes; GitHub Pages serves the old copy for
 // hours.
-const ASSET_VERSION = "20261221e";
+const ASSET_VERSION = "20261221f";
 
 // Terminal viewport choices. The wasm terminal is compiled for 132x50 max.
 const SIZES = {
@@ -501,9 +501,10 @@ let lastPromptPollAt = 0;
 let capturingSnapshot = false;
 let statusHoldUntil = 0;
 
-// When the shell is idle the guest spins in its kernel idle loop. Keep guest
-// time roughly real-time (~1M steps/s) instead of pinning a core at 30M/s.
-const IDLE_AFTER_MS = 2000;
+// When the shell has been idle for five minutes the guest spins in its kernel
+// idle loop. Keep guest time roughly real-time (~1M steps/s) instead of pinning
+// a core at 30M/s; commands and network work keep full speed until then.
+const IDLE_AFTER_MS = 5 * 60 * 1000;
 const IDLE_STEP = 250_000;
 const IDLE_DELAY_MS = 250;
 // After a fetch completes, oc.sh may spend several seconds of guest CPU parsing
