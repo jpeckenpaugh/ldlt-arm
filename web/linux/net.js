@@ -183,6 +183,7 @@ export class UserNet {
     this.onActivity = onActivity;
     this.rxQueue = [];
     this.conns = new Map();
+    this.pendingFetches = 0;
     this.nextIsn = 0x20000000;
     this.ipId = 1;
   }
@@ -295,6 +296,10 @@ export class UserNet {
       if (conn.ourFinSent && !conn.ourFinAcked) return true;
     }
     return false;
+  }
+
+  waitingOnFetch() {
+    return this.pendingFetches > 0;
   }
 
   isVirtualIp(ip) {
@@ -561,14 +566,13 @@ export class UserNet {
 
   async startFetch(conn, req) {
     conn.fetchStarted = true;
+    this.pendingFetches += 1;
     let statusLine = "HTTP/1.1 200 OK";
     let contentType = "application/octet-stream";
     let body = new Uint8Array(0);
     try {
       if (typeof this.fetchImpl !== "function") throw new Error("fetch unavailable");
-      const url = /^https?:\/\//i.test(req.path)
-        ? req.path
-        : new URL(req.path, this.baseUrl || undefined).toString();
+      const url = /^https?:\/\//i.test(req.path) ? req.path : new URL(req.path, this.baseUrl || undefined).toString();
       const headers = {};
       const skip = new Set(["host", "connection", "content-length", "transfer-encoding", "user-agent", "accept-encoding"]);
       for (const [name, value] of Object.entries(req.headers)) {
@@ -595,6 +599,7 @@ export class UserNet {
     out.set(body, head.length);
     conn.outBytes = out;
     conn.outOffset = 0;
+    this.pendingFetches = Math.max(0, this.pendingFetches - 1);
     this.onActivity?.();
   }
 

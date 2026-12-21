@@ -16,7 +16,7 @@ import {
   captureSnapshot,
   clearSnapshots,
 } from "./snapshot.js";
-import { UserNet } from "./net.js";
+import { UserNet } from "./net.js?v=20261220c";
 
 const KERNELS = {
   "2.6": {
@@ -114,7 +114,7 @@ const ASSETS =
 // Cache-buster for every Linux asset. Bump with the index.html script tag when
 // a kernel/initramfs/DTB/share changes; GitHub Pages serves the old copy for
 // hours.
-const ASSET_VERSION = "20261220b";
+const ASSET_VERSION = "20261220c";
 
 // Terminal viewport choices. The wasm terminal is compiled for 132x50 max.
 const SIZES = {
@@ -417,6 +417,7 @@ let netRxPending = [];
 let opencodeStarted = false;
 let lastOutputAt = 0;
 let lastInputAt = 0;
+let lastNetAt = 0;
 let lastOutputSeq = 0;
 let lastBlitAt = 0;
 let lastBootStatusAt = 0;
@@ -429,6 +430,11 @@ let statusHoldUntil = 0;
 const IDLE_AFTER_MS = 2000;
 const IDLE_STEP = 250_000;
 const IDLE_DELAY_MS = 250;
+// After a fetch completes, oc.sh may spend several seconds of guest CPU parsing
+// JSON/DSML, running tools, and redrawing the TUI without emitting UART output.
+// Keep the full Speed budget for that work instead of dropping to the idle step
+// rate mid-turn. A pending fetch (guest blocked in wget) may still idle-throttle.
+const NET_REPLY_BUSY_MS = 10000;
 // Match the ldlt-gpu panel's host presentation cadence: scan out at 10 fps and
 // only upload a new frame when the guest's commit sequence changes.
 const BRIX_TARGET_FPS = 10;
@@ -1166,14 +1172,19 @@ function bytesView(ptr, len) {
 // virtio RX buffer available (rather than silently dropping them).
 function serviceNetwork() {
   if (!OPENCODE || !net || !wasm) return;
+  let netActivity = false;
   for (let i = 0; i < 64; i += 1) {
     const len = wasm.linux_net_take_tx();
     if (len <= 0) break;
     const frame = bytesView(wasm.scratch_ptr(), len).slice();
     net.handleTxFrame(frame);
+    netActivity = true;
   }
   const frames = net.poll();
-  if (frames.length) netRxPending.push(...frames);
+  if (frames.length) {
+    netRxPending.push(...frames);
+    netActivity = true;
+  }
   while (netRxPending.length) {
     const frame = netRxPending[0];
     if (frame.length > wasm.scratch_cap()) {
@@ -1184,11 +1195,13 @@ function serviceNetwork() {
     const rc = wasm.linux_net_push_rx(frame.length);
     if (rc === 1) {
       netRxPending.shift();
+      netActivity = true;
       continue;
     }
     if (rc === 0) break;
     netRxPending.shift();
   }
+  if (netActivity) lastNetAt = performance.now();
 }
 
 // The DTB carries a fixed-width `mem=NNNM` bootarg. Replace its three digits
@@ -1246,6 +1259,7 @@ async function boot() {
     net = new UserNet({
       baseUrl: location.origin,
       onActivity: () => {
+        lastNetAt = performance.now();
         if (running) wake();
       },
     });
@@ -1612,11 +1626,17 @@ function pump() {
 
   // Idle throttling only applies once the guest console is up: do not slow a
   // boot that happens to pause for more than two seconds between messages.
+  // Network responses wake the guest for CPU-bound oc.sh parsing/redrawing, so
+  // keep the full Speed budget after a reply until the next fetch starts (or
+  // the grace window expires), even if no UART output appears yet.
+  const lastActivity = Math.max(lastOutputAt, lastInputAt, lastNetAt);
+  const waitingOnFetch = Boolean(net && net.waitingOnFetch && net.waitingOnFetch());
+  const processingReply = lastNetAt > 0 && frameStart - lastNetAt < NET_REPLY_BUSY_MS;
   if (
     booted &&
     !(net && net.needsAttention()) &&
-    frameStart - lastOutputAt > IDLE_AFTER_MS &&
-    frameStart - lastInputAt > IDLE_AFTER_MS
+    !(processingReply && !waitingOnFetch) &&
+    frameStart - lastActivity > IDLE_AFTER_MS
   ) {
     serviceNetwork();
     wasm.linux_run(IDLE_STEP);
